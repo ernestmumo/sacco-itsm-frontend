@@ -1,0 +1,388 @@
+import Link from "next/link";
+
+export default function DashboardPage() {
+  return (
+    <div className="w-full bg-slate-900/40 backdrop-blur-xl border border-slate-700/40 rounded-3xl p-6 shadow-2xl relative overflow-hidden flex flex-col justify-between">
+      {/* Ambient Glowing Blur Orb for Glass Refraction */}
+      <div className="absolute w-96 h-96 bg-blue-600/10 blur-[100px] pointer-events-none rounded-full top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
+
+      <div className="relative z-10 w-full">
+        <div className="flex items-center justify-end mb-4">
+          <Link
+            href="/profile"
+            className="bg-slate-900/80 hover:bg-slate-800 text-blue-400 hover:text-blue-300 border border-blue-500/30 text-xs font-semibold px-3.5 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shadow-sm hover:border-blue-400/60"
+          >
+            <span>My Profile</span>
+            <svg
+              className="w-3.5 h-3.5"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                d="M9 5l7 7-7 7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+              />
+            </svg>
+          </Link>
+        </div>
+
+        {/* Top Row: KPI Metric Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-6">
+          {/* Card 1: M-PESA GATEWAY */}
+          <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
+            <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
+              <span>M-PESA GATEWAY</span>
+              <svg
+                className="w-4 h-4 text-emerald-400/80"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M13 10V3L4 14h7v7l9-11h-7z"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </div>
+            <div className="text-emerald-300 font-bold text-lg tracking-tight mt-2">
+              OPERATIONAL
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>● 12ms Latency</span>
+            </div>
+          </div>
+
+          {/* Card 2: CORE BANKING (CBS) */}
+          <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
+            <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
+              <span>CORE BANKING (CBS)</span>
+              <svg
+                className="w-4 h-4 text-emerald-400/80"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </div>
+            <div className="text-emerald-300 font-bold text-lg tracking-tight mt-2">
+              99.98% UPTIME
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span>● 0 Sync Errors</span>
+            </div>
+          </div>
+
+          {/* Card 3: ACTIVE TICKETS */}
+          <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-amber-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
+            <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
+              <span>ACTIVE TICKETS</span>
+              <svg
+                className="w-4 h-4 text-amber-400/80"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </div>
+            <div className="text-amber-300 font-bold text-lg tracking-tight mt-2">
+              3 UNRESOLVED
+            </div>
+            <div className="flex items-center gap-1.5 text-red-400 text-xs font-medium mt-1">
+              <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+              <span>● 1 Critical Priority</span>
+            </div>
+          </div>
+
+          {/* Card 4: SLA COMPLIANCE */}
+          <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-blue-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
+            <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
+              <span>SLA COMPLIANCE</span>
+              <svg
+                className="w-4 h-4 text-blue-400/80"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </div>
+            <div className="text-blue-300 font-bold text-lg tracking-tight mt-2">
+              98.5%
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
+              <span className="w-2 h-2 rounded-full bg-blue-400" />
+              <span>Target: 99.0%</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Section: 2 Columns */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Column: Live Incident Triage Panel */}
+          <div className="lg:col-span-8 bg-slate-800/50 backdrop-blur-md border border-slate-600/30 rounded-2xl p-6 shadow-lg flex flex-col justify-between">
+            <div>
+              <div className="flex justify-between items-center mb-4">
+                <div>
+                  <h3 className="text-white font-bold text-base tracking-tight">
+                    Live Incident Triage
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Active operational tickets requiring immediate resolution
+                  </p>
+                </div>
+                <Link
+                  className="text-blue-400 text-xs hover:underline flex items-center gap-1 font-medium transition-colors"
+                  href="/incidents"
+                >
+                  <span>View All</span>
+                  <span>→</span>
+                </Link>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="table-auto w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-700/50 text-slate-300 text-xs uppercase tracking-wider">
+                      <th className="py-2.5 px-4 font-semibold rounded-l-lg">
+                        TICKET ID
+                      </th>
+                      <th className="py-2.5 px-4 font-semibold">
+                        INCIDENT TITLE
+                      </th>
+                      <th className="py-2.5 px-4 font-semibold">SEVERITY</th>
+                      <th className="py-2.5 px-4 font-semibold">
+                        SLA REMAINING
+                      </th>
+                      <th className="py-2.5 px-4 font-semibold rounded-r-lg">
+                        STATUS
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/30">
+                    <tr className="hover:bg-slate-700/30 transition-colors">
+                      <td className="py-3 px-4 font-semibold text-blue-400">
+                        #INC-1042
+                      </td>
+                      <td className="py-3 px-4 text-white font-medium">
+                        M-Pesa Timeout
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="bg-red-500/20 text-red-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
+                          CRITICAL
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-red-400 animate-pulse font-medium">
+                        00:14:22
+                      </td>
+                      <td className="py-3 px-4 text-slate-300">
+                        Vendor Escalated
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-slate-700/30 transition-colors">
+                      <td className="py-3 px-4 font-semibold text-blue-400">
+                        #INC-1040
+                      </td>
+                      <td className="py-3 px-4 text-white font-medium">
+                        CBS Batch Failure
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
+                          MEDIUM
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-slate-300">01:45:10</td>
+                      <td className="py-3 px-4 text-slate-300">In Progress</td>
+                    </tr>
+                    <tr className="hover:bg-slate-700/30 transition-colors">
+                      <td className="py-3 px-4 font-semibold text-blue-400">
+                        #INC-1038
+                      </td>
+                      <td className="py-3 px-4 text-white font-medium">
+                        USSD Dropping
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="bg-slate-500/20 text-slate-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
+                          LOW
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-slate-300">05:12:00</td>
+                      <td className="py-3 px-4 text-slate-300">Assigned</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column: Vendor Uplink Status Panel */}
+          <div className="lg:col-span-4 bg-slate-800/50 backdrop-blur-md border border-slate-600/30 rounded-2xl p-6 shadow-lg flex flex-col justify-between">
+            <div>
+              <div className="flex justify-between items-center mb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-white font-bold text-base tracking-tight">
+                      Vendor Uplink Status
+                    </h3>
+                    <svg
+                      className="w-4 h-4 text-blue-400 flex-shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                      />
+                    </svg>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Real-time carrier &amp; switch telemetry
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-4 my-2">
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                      <span className="text-white font-medium">
+                        Safaricom API
+                      </span>
+                    </div>
+                    <span className="text-emerald-300 font-medium text-xs">
+                      99.9% Uptime
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className="bg-emerald-400 h-full rounded-full"
+                      style={{ width: "99.9%" }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                      <span className="text-white font-medium">
+                        CBS Provider
+                      </span>
+                    </div>
+                    <span className="text-emerald-300 font-medium text-xs">
+                      99.94% Uptime
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className="bg-emerald-400 h-full rounded-full"
+                      style={{ width: "99.94%" }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                      <span className="text-white font-medium">
+                        USSD Gateway
+                      </span>
+                    </div>
+                    <span className="text-emerald-300 font-medium text-xs">
+                      99.85% Uptime
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className="bg-emerald-400 h-full rounded-full"
+                      style={{ width: "99.85%" }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-700/40 mt-4 text-[11px] text-slate-400 flex items-center justify-between">
+              <span className="text-emerald-400 font-medium">
+                ALL UPLINKS STABLE
+              </span>
+              <span className="text-slate-500">AUTO-REFRESH 10S</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Diagnostic Telemetry Strip */}
+      <div className="relative z-10 pt-6 mt-6 border-t border-slate-700/40 flex flex-wrap items-center justify-between text-[11px] font-medium text-slate-400 uppercase tracking-wider gap-3">
+        <div className="flex items-center gap-6">
+          <span className="flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            LATENCY: 14MS
+          </span>
+          <span className="flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
+            NODE: US-EAST-A (REDUNDANT)
+          </span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span>PLATFORM VERSION: 4.8.2-RELEASE</span>
+          <Link
+            href="/profile"
+            className="normal-case tracking-normal text-blue-400 hover:text-blue-300 transition-colors flex items-center gap-1"
+          >
+            My Profile
+            <svg
+              className="w-3 h-3"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                d="M9 5l7 7-7 7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+              />
+            </svg>
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
