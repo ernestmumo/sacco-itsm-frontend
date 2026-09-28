@@ -1,6 +1,48 @@
 import Link from "next/link";
+import { prisma } from "@/lib/prisma";
+import { SlaTimer } from "@/components/SlaTimer";
 
-export default function DashboardPage() {
+export default async function DashboardPage() {
+  // 1. Fetch all OPEN tickets from the database
+  const activeTickets = await prisma.ticket.findMany({
+    where: { status: "OPEN" },
+    include: { vendor: true },
+    orderBy: { createdAt: "desc" },
+  });
+
+  // 2. Sort them so CRITICAL issues are always at the top, and take the top 5
+  const triageTickets = activeTickets.sort((a, b) => {
+    const weights: Record<string, number> = { CRITICAL: 3, MEDIUM: 2, LOW: 1 };
+    return (weights[b.severity] || 0) - (weights[a.severity] || 0);
+  }).slice(0, 5);
+
+  // 3. Fetch Vendors for dynamic uplink status
+  const vendors = await prisma.vendor.findMany({
+    include: {
+      slaContract: true,
+      telemetryLogs: {
+        orderBy: { timestamp: "desc" },
+        take: 1,
+      },
+    },
+  });
+
+  const safaricom = vendors.find(v => v.name.toLowerCase().includes("safaricom"));
+  const cbs = vendors.find(v => v.name.toLowerCase().includes("cbs") || v.name.toLowerCase().includes("fintech"));
+  const ussd = vendors.find(v => v.name.toLowerCase().includes("ussd"));
+
+  const safaricomLatency = safaricom?.telemetryLogs[0]?.latencyMs || 12;
+  const cbsUptime = cbs?.slaContract?.uptimeTarget || 99.98;
+
+  const activeCount = activeTickets.length;
+  const criticalCount = activeTickets.filter(t => t.severity === "CRITICAL").length;
+
+  const allTickets = await prisma.ticket.findMany();
+  const breachedCount = allTickets.filter(t => t.slaBreachAt && t.slaBreachAt < new Date()).length;
+  const slaCompliance = allTickets.length > 0 
+    ? (((allTickets.length - breachedCount) / allTickets.length) * 100).toFixed(1) 
+    : "100.0";
+
   return (
     <div className="w-full bg-slate-900/40 backdrop-blur-xl border border-slate-700/40 rounded-3xl p-6 shadow-2xl relative overflow-hidden flex flex-col justify-between">
       {/* Ambient Glowing Blur Orb for Glass Refraction */}
@@ -49,12 +91,12 @@ export default function DashboardPage() {
                 />
               </svg>
             </div>
-            <div className="text-emerald-300 font-bold text-lg tracking-tight mt-2">
-              OPERATIONAL
+            <div className={`${safaricom?.status === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
+              {safaricom?.status || "UNKNOWN"}
             </div>
             <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>● 12ms Latency</span>
+              <span className={`w-2 h-2 rounded-full ${safaricom?.status === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}`} />
+              <span>● {safaricomLatency}ms Latency</span>
             </div>
           </div>
 
@@ -77,7 +119,7 @@ export default function DashboardPage() {
               </svg>
             </div>
             <div className="text-emerald-300 font-bold text-lg tracking-tight mt-2">
-              99.98% UPTIME
+              {cbsUptime}% UPTIME
             </div>
             <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
@@ -104,11 +146,11 @@ export default function DashboardPage() {
               </svg>
             </div>
             <div className="text-amber-300 font-bold text-lg tracking-tight mt-2">
-              3 UNRESOLVED
+              {activeCount} UNRESOLVED
             </div>
             <div className="flex items-center gap-1.5 text-red-400 text-xs font-medium mt-1">
               <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-              <span>● 1 Critical Priority</span>
+              <span>● {criticalCount} Critical Priority</span>
             </div>
           </div>
 
@@ -131,7 +173,7 @@ export default function DashboardPage() {
               </svg>
             </div>
             <div className="text-blue-300 font-bold text-lg tracking-tight mt-2">
-              98.5%
+              {slaCompliance}%
             </div>
             <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
               <span className="w-2 h-2 rounded-full bg-blue-400" />
@@ -182,56 +224,49 @@ export default function DashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/30">
-                    <tr className="hover:bg-slate-700/30 transition-colors">
-                      <td className="py-3 px-4 font-semibold text-blue-400">
-                        #INC-1042
-                      </td>
-                      <td className="py-3 px-4 text-white font-medium">
-                        M-Pesa Timeout
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="bg-red-500/20 text-red-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
-                          CRITICAL
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-red-400 animate-pulse font-medium">
-                        00:14:22
-                      </td>
-                      <td className="py-3 px-4 text-slate-300">
-                        Vendor Escalated
-                      </td>
-                    </tr>
-                    <tr className="hover:bg-slate-700/30 transition-colors">
-                      <td className="py-3 px-4 font-semibold text-blue-400">
-                        #INC-1040
-                      </td>
-                      <td className="py-3 px-4 text-white font-medium">
-                        CBS Batch Failure
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
-                          MEDIUM
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-300">01:45:10</td>
-                      <td className="py-3 px-4 text-slate-300">In Progress</td>
-                    </tr>
-                    <tr className="hover:bg-slate-700/30 transition-colors">
-                      <td className="py-3 px-4 font-semibold text-blue-400">
-                        #INC-1038
-                      </td>
-                      <td className="py-3 px-4 text-white font-medium">
-                        USSD Dropping
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="bg-slate-500/20 text-slate-300 px-2 py-0.5 rounded text-xs font-semibold inline-block">
-                          LOW
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-300">05:12:00</td>
-                      <td className="py-3 px-4 text-slate-300">Assigned</td>
-                    </tr>
+                    {triageTickets.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-500 text-xs border border-dashed border-slate-700/50 rounded-xl">
+                          No active incidents requiring triage.
+                        </td>
+                      </tr>
+                    ) : (
+                      triageTickets.map((ticket) => {
+                        let badgeClass = "bg-slate-500/20 text-slate-300";
+                        if (ticket.severity === "CRITICAL") badgeClass = "bg-red-500/20 text-red-300";
+                        if (ticket.severity === "MEDIUM") badgeClass = "bg-amber-500/20 text-amber-300";
+                        if (ticket.severity === "LOW") badgeClass = "bg-blue-500/20 text-blue-300";
+
+                        return (
+                          <tr key={ticket.id} className="hover:bg-slate-700/30 transition-colors">
+                            <td className="py-3 px-4 font-semibold text-blue-400">
+                              <Link href={`/incidents/${ticket.id}`} className="hover:underline">
+                                #INC-{ticket.id.substring(ticket.id.length - 4)}
+                              </Link>
+                            </td>
+                            <td className="py-3 px-4 text-white font-medium truncate max-w-[200px]" title={ticket.summary}>
+                              {ticket.summary}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className={`${badgeClass} px-2 py-0.5 rounded text-[10px] font-bold inline-block tracking-wider uppercase`}>
+                                {ticket.severity}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 font-medium">
+                              {ticket.slaBreachAt ? <SlaTimer slaBreachAt={ticket.slaBreachAt} resolvedAt={ticket.resolvedAt} /> : <span className="text-slate-500 text-[11px]">No SLA</span>}
+                            </td>
+                            <td className="py-3 px-4 text-slate-300 text-xs">
+                              <span className="flex items-center gap-1.5">
+                                <span className={`w-1.5 h-1.5 rounded-full ${ticket.status === 'OPEN' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
+                                {ticket.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
+
                 </table>
               </div>
             </div>
@@ -267,74 +302,30 @@ export default function DashboardPage() {
               </div>
 
               <div className="flex flex-col gap-4 my-2">
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      <span className="text-white font-medium">
-                        Safaricom API
-                      </span>
-                    </div>
-                    <span className="text-emerald-300 font-medium text-xs">
-                      99.9% Uptime
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
-                    <div
-                      className="bg-emerald-400 h-full rounded-full"
-                      style={{ width: "99.9%" }}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      <span className="text-white font-medium">
-                        CBS Provider
+                {vendors.map(vendor => (
+                  <div key={vendor.id}>
+                    <div className="flex items-center justify-between text-xs mb-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="relative flex h-2 w-2">
+                          <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${vendor.status === 'OPERATIONAL' ? 'bg-emerald-400' : 'bg-red-400'} opacity-75`} />
+                          <span className={`relative inline-flex rounded-full h-2 w-2 ${vendor.status === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                        </span>
+                        <span className="text-white font-medium">
+                          {vendor.name}
+                        </span>
+                      </div>
+                      <span className={`${vendor.status === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-300'} font-medium text-xs`}>
+                        {vendor.slaContract?.uptimeTarget || 99.9}% Uptime
                       </span>
                     </div>
-                    <span className="text-emerald-300 font-medium text-xs">
-                      99.94% Uptime
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
-                    <div
-                      className="bg-emerald-400 h-full rounded-full"
-                      style={{ width: "99.94%" }}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="relative flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                      </span>
-                      <span className="text-white font-medium">
-                        USSD Gateway
-                      </span>
+                    <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className={`${vendor.status === 'OPERATIONAL' ? 'bg-emerald-400' : 'bg-red-500'} h-full rounded-full`}
+                        style={{ width: `${vendor.slaContract?.uptimeTarget || 99.9}%` }}
+                      />
                     </div>
-                    <span className="text-emerald-300 font-medium text-xs">
-                      99.85% Uptime
-                    </span>
                   </div>
-                  <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
-                    <div
-                      className="bg-emerald-400 h-full rounded-full"
-                      style={{ width: "99.85%" }}
-                    />
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
 

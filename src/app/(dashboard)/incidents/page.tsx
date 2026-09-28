@@ -1,6 +1,76 @@
 import Link from "next/link";
+import { prisma } from "@/lib/prisma";
+import { TriageFilters } from "@/components/TriageFilters";
 
-export default function IncidentsPage() {
+export default async function IncidentsPage({ 
+  searchParams 
+}: { 
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }> 
+}) {
+  const params = await searchParams;
+  const filter = typeof params.filter === 'string' ? params.filter : 'all';
+  const query = typeof params.query === 'string' ? params.query.toLowerCase() : '';
+  const currentPage = typeof params.page === 'string' ? parseInt(params.page, 10) : 1;
+  const page = isNaN(currentPage) || currentPage < 1 ? 1 : currentPage;
+  const PAGE_SIZE = 5;
+
+  // Fetch all tickets from the database and include the vendor they belong to
+  // Fetch all tickets from the database and include the vendor and assignee
+  const tickets = await prisma.ticket.findMany({
+    include: {
+      vendor: true,
+      assignee: true // Add this!
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  // --- NEW MTTR CALCULATION ---
+  // 1. Find only the tickets that have actually been resolved
+  const resolvedTickets = tickets.filter(t => t.resolvedAt !== null);
+  let mttrDisplay = "N/A"; // Default state if no tickets have been resolved yet
+
+  if (resolvedTickets.length > 0) {
+    // 2. Add up all the milliseconds it took to resolve every ticket
+    const totalMs = resolvedTickets.reduce((sum, t) => {
+      // @ts-ignore (because TypeScript sometimes panics about nulls even after we filtered them)
+      return sum + (new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime());
+    }, 0);
+
+    // 3. Find the average, and convert milliseconds to minutes
+    const avgMinutes = Math.round((totalMs / resolvedTickets.length) / 60000);
+
+    // 4. Format it nicely (e.g. "45m" or "2h 15m")
+    mttrDisplay = avgMinutes < 60
+      ? `${avgMinutes}m`
+      : `${Math.floor(avgMinutes / 60)}h ${avgMinutes % 60}m`;
+  }
+  // ----------------------------
+  const now = new Date();
+  const breachedCount = tickets.filter(t => t.status === "OPEN" && t.slaBreachAt && t.slaBreachAt < now).length;
+
+  let displayTickets = tickets;
+
+  if (filter === "breached") {
+    displayTickets = displayTickets.filter(t => t.status === "OPEN" && t.slaBreachAt && t.slaBreachAt < now);
+  }
+
+  if (query) {
+    displayTickets = displayTickets.filter(t => 
+      t.summary.toLowerCase().includes(query) || 
+      t.id.toLowerCase().includes(query)
+    );
+  }
+
+  const totalPages = Math.ceil(displayTickets.length / PAGE_SIZE) || 1;
+  const paginatedTickets = displayTickets.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const createPageUrl = (newPage: number) => {
+    const urlParams = new URLSearchParams();
+    if (filter && filter !== 'all') urlParams.set('filter', filter);
+    if (query) urlParams.set('query', query);
+    urlParams.set('page', newPage.toString());
+    return `/incidents?${urlParams.toString()}`;
+  };
+
   return (
     <div className="flex flex-col w-full">
       {/* Ambient Backdrop Glows */}
@@ -30,7 +100,8 @@ export default function IncidentsPage() {
                     CRITICAL (P1)
                   </p>
                   <p className="text-2xl font-bold text-red-400 animate-pulse">
-                    2
+                    {tickets.filter(t => t.severity === "CRITICAL").length}
+
                   </p>
                 </div>
                 <div className="w-10 h-10 rounded-full bg-red-500/10 flex items-center justify-center text-red-400">
@@ -56,7 +127,8 @@ export default function IncidentsPage() {
                   <p className="text-slate-400 text-[11px] font-semibold tracking-wider mb-1">
                     UNASSIGNED
                   </p>
-                  <p className="text-2xl font-bold text-amber-400">4</p>
+                  <p className="text-2xl font-bold text-amber-400">{tickets.filter(t => !t.assigneeId).length}
+                  </p>
                 </div>
                 <div className="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-400">
                   <svg
@@ -81,7 +153,8 @@ export default function IncidentsPage() {
                   <p className="text-slate-400 text-[11px] font-semibold tracking-wider mb-1">
                     ACTIVE (ALL)
                   </p>
-                  <p className="text-2xl font-bold text-blue-400">14</p>
+                  <p className="text-2xl font-bold text-blue-400">{tickets.filter(t => t.status !== "RESOLVED" && t.status !== "CLOSED").length}
+                  </p>
                 </div>
                 <div className="w-10 h-10 rounded-full bg-blue-500/10 flex items-center justify-center text-blue-400">
                   <svg
@@ -111,8 +184,9 @@ export default function IncidentsPage() {
                     MTTR (7-DAY)
                   </p>
                   <p className="text-2xl font-bold text-emerald-400 group-hover:underline">
-                    42m
+                    {mttrDisplay}
                   </p>
+
                 </div>
                 <div className="w-10 h-10 rounded-full bg-emerald-500/10 flex items-center justify-center text-emerald-400">
                   <svg
@@ -133,67 +207,8 @@ export default function IncidentsPage() {
             </div>
 
             {/* 2. Controls, Filter Tabs & Navigation Link to Archive */}
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between border-b border-slate-700/50 pb-5 mb-6 gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <button className="bg-blue-600 text-white font-medium px-4 py-2 rounded-xl text-xs shadow-md shadow-blue-600/20 transition-all">
-                  All Active (14)
-                </button>
-                <button className="bg-slate-800/60 hover:bg-slate-700/60 text-slate-300 border border-slate-700/50 px-4 py-2 rounded-xl text-xs transition-colors">
-                  Assigned to Me (2)
-                </button>
-                <button className="bg-slate-800/60 hover:bg-slate-700/60 text-slate-300 border border-slate-700/50 px-4 py-2 rounded-xl text-xs transition-colors flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-red-500" /> Breached
-                  (1)
-                </button>
-              </div>
+            <TriageFilters activeCount={tickets.length} breachedCount={breachedCount} />
 
-              {/* Search & Navigation Link */}
-              <div className="flex items-center gap-3 w-full md:w-auto">
-                <div className="relative w-full md:w-64">
-                  <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-slate-400">
-                    <svg
-                      className="w-4 h-4"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth="2"
-                        d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-                      />
-                    </svg>
-                  </span>
-                  <input
-                    type="text"
-                    placeholder="Search active..."
-                    className="bg-slate-900/60 border border-slate-700/50 text-slate-200 text-xs pl-9 pr-4 py-2.5 rounded-xl focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 w-full placeholder-slate-500 transition-all"
-                  />
-                </div>
-
-                {/* Direct Link to Archive Page */}
-                <Link
-                  href="/incidents/archive"
-                  className="bg-slate-900/80 hover:bg-slate-800 text-blue-400 hover:text-blue-300 border border-blue-500/30 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shadow-sm hover:border-blue-400/60"
-                >
-                  <span>Historical Archive</span>
-                  <svg
-                    className="w-3.5 h-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      d="M9 5l7 7-7 7"
-                    />
-                  </svg>
-                </Link>
-              </div>
-            </div>
 
             {/* 3. Incident List (Table/Rows) */}
             <div className="bg-slate-900/40 rounded-2xl border border-slate-700/40 overflow-hidden shadow-inner">
@@ -208,261 +223,130 @@ export default function IncidentsPage() {
                     <div className="col-span-1 text-right">SLA</div>
                     <div className="col-span-1 text-right">ACTION</div>
                   </div>
+                  {/* DYNAMIC DATABASE ROWS */}
+                  {paginatedTickets.length === 0 ? (
+                    <div className="p-8 text-center text-slate-500 text-sm">
+                      No incidents match this filter on this page.
+                    </div>
+                  ) : (
+                    paginatedTickets.map((ticket) => {
+                      // Determine UI styling based on database severity
+                      let badgeColor = "bg-slate-500/10 border-slate-500/20 text-slate-400";
+                      let dotColor = "bg-slate-500";
+                      let pulse = "";
 
-                  {/* Row 1: CRITICAL Incident */}
-                  <div className="grid grid-cols-12 gap-4 px-5 py-4 border-b border-slate-700/30 items-center hover:bg-slate-800/30 transition-colors group">
-                    <div className="col-span-2 flex flex-col">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-white font-bold text-xs flex items-center gap-2 hover:text-blue-400 transition-colors"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />{" "}
-                        #INC-1055
-                      </Link>
-                      <span className="text-red-400 text-[10px] mt-1 font-semibold bg-red-500/10 border border-red-500/20 px-1.5 py-0.5 rounded w-max">
-                        P1 - CRITICAL
-                      </span>
-                    </div>
-                    <div className="col-span-4 flex flex-col pr-4">
-                      <span className="text-slate-200 text-sm font-medium leading-snug">
-                        M-Pesa B2C Float Sync Failure
-                      </span>
-                      <div className="flex gap-2 mt-1.5">
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50">
-                          Core Banking
-                        </span>
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50">
-                          Safaricom API
-                        </span>
-                      </div>
-                    </div>
-                    <div className="col-span-2 flex items-center">
-                      <span className="text-amber-400 text-[11px] font-semibold bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                        <svg
-                          className="w-3 h-3"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                          />
-                        </svg>
-                        INVESTIGATING
-                      </span>
-                    </div>
-                    <div className="col-span-2 flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
-                        EN
-                      </div>
-                      <span className="text-slate-300 text-xs">E. Njoroge</span>
-                    </div>
-                    <div className="col-span-1 text-right flex flex-col items-end">
-                      <span className="text-red-400 font-bold text-xs">
-                        00:08:14
-                      </span>
-                      <span className="text-slate-500 text-[10px]">
-                        remaining
-                      </span>
-                    </div>
-                    <div className="col-span-1 text-right">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-blue-400 hover:text-blue-300 text-xs font-semibold px-2 py-1 bg-blue-500/10 hover:bg-blue-500/20 rounded transition-colors border border-blue-500/20 inline-block"
-                      >
-                        Open
-                      </Link>
-                    </div>
-                  </div>
+                      if (ticket.severity === "CRITICAL") {
+                        badgeColor = "bg-red-500/10 border-red-500/20 text-red-400";
+                        dotColor = "bg-red-500";
+                        pulse = "animate-pulse";
+                      } else if (ticket.severity === "MEDIUM") {
+                        badgeColor = "bg-amber-500/10 border-amber-500/30 text-amber-400";
+                        dotColor = "bg-amber-500";
+                      } else if (ticket.severity === "LOW") {
+                        badgeColor = "bg-blue-500/10 border-blue-500/20 text-blue-400";
+                        dotColor = "bg-blue-500";
+                      }
 
-                  {/* Row 2: HIGH Incident */}
-                  <div className="grid grid-cols-12 gap-4 px-5 py-4 border-b border-slate-700/30 items-center hover:bg-slate-800/30 transition-colors group">
-                    <div className="col-span-2 flex flex-col">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-white font-bold text-xs flex items-center gap-2 hover:text-blue-400 transition-colors"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-amber-500" />{" "}
-                        #INC-1054
-                      </Link>
-                      <span className="text-amber-400 text-[10px] mt-1 font-semibold bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded w-max">
-                        P2 - HIGH
-                      </span>
-                    </div>
-                    <div className="col-span-4 flex flex-col pr-4">
-                      <span className="text-slate-200 text-sm font-medium leading-snug">
-                        USSD Gateway Session Dropping
-                      </span>
-                      <div className="flex gap-2 mt-1.5">
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50">
-                          Telecom Node 2
-                        </span>
-                      </div>
-                    </div>
-                    <div className="col-span-2 flex items-center">
-                      <span className="text-slate-400 text-[11px] font-semibold bg-slate-800 border border-slate-600/50 px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                        UNASSIGNED
-                      </span>
-                    </div>
-                    <div className="col-span-2 flex items-center gap-2">
-                      <span className="text-slate-500 text-xs italic">--</span>
-                    </div>
-                    <div className="col-span-1 text-right flex flex-col items-end">
-                      <span className="text-amber-400 font-bold text-xs">
-                        00:45:00
-                      </span>
-                      <span className="text-slate-500 text-[10px]">
-                        remaining
-                      </span>
-                    </div>
-                    <div className="col-span-1 text-right">
-                      <Link
-                        href="/incidents/INC-1054"
-                        className="text-blue-400 hover:text-blue-300 text-xs font-semibold px-2 py-1 bg-blue-500/10 hover:bg-blue-500/20 rounded transition-colors border border-blue-500/20 inline-block"
-                      >
-                        Open
-                      </Link>
-                    </div>
-                  </div>
+                      return (
+                        <div key={ticket.id} className="grid grid-cols-12 gap-4 px-5 py-4 border-b border-slate-700/30 items-center hover:bg-slate-800/30 transition-colors group">
+                          {/* ID & Severity */}
+                          <div className="col-span-2 flex flex-col">
+                            <Link
+                              href={`/incidents/${ticket.id}`}
+                              className="text-white font-bold text-xs flex items-center gap-2 hover:text-blue-400 transition-colors"
+                            >
+                              <span className={`w-2 h-2 rounded-full ${dotColor} ${pulse}`} />{" "}
+                              #INC-{ticket.id.substring(ticket.id.length - 4)}
+                            </Link>
+                            <span className={`text-[10px] mt-1 font-semibold border px-1.5 py-0.5 rounded w-max ${badgeColor}`}>
+                              {ticket.severity}
+                            </span>
+                          </div>
 
-                  {/* Row 3: MEDIUM Incident */}
-                  <div className="grid grid-cols-12 gap-4 px-5 py-4 border-b border-slate-700/30 items-center hover:bg-slate-800/30 transition-colors group">
-                    <div className="col-span-2 flex flex-col">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-white font-bold text-xs flex items-center gap-2 hover:text-blue-400 transition-colors"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-blue-500" />{" "}
-                        #INC-1051
-                      </Link>
-                      <span className="text-blue-400 text-[10px] mt-1 font-semibold bg-blue-500/10 border border-blue-500/20 px-1.5 py-0.5 rounded w-max">
-                        P3 - MEDIUM
-                      </span>
-                    </div>
-                    <div className="col-span-4 flex flex-col pr-4">
-                      <span className="text-slate-200 text-sm font-medium leading-snug">
-                        EFT/RTGS Inbound Webhook Lag
-                      </span>
-                      <div className="flex gap-2 mt-1.5">
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50">
-                          CBK Switch
-                        </span>
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50">
-                          Database
-                        </span>
-                      </div>
-                    </div>
-                    <div className="col-span-2 flex items-center">
-                      <span className="text-purple-400 text-[11px] font-semibold bg-purple-500/10 border border-purple-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                        <svg
-                          className="w-3 h-3"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M13 10V3L4 14h7v7l9-11h-7z"
-                          />
-                        </svg>
-                        ESCALATED
-                      </span>
-                    </div>
-                    <div className="col-span-2 flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-md bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
-                        CO
-                      </div>
-                      <span className="text-slate-300 text-xs">C. Ochieng</span>
-                    </div>
-                    <div className="col-span-1 text-right flex flex-col items-end">
-                      <span className="text-blue-400 font-bold text-xs">
-                        03:12:45
-                      </span>
-                      <span className="text-slate-500 text-[10px]">
-                        remaining
-                      </span>
-                    </div>
-                    <div className="col-span-1 text-right">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-blue-400 hover:text-blue-300 text-xs font-semibold px-2 py-1 bg-blue-500/10 hover:bg-blue-500/20 rounded transition-colors border border-blue-500/20 inline-block"
-                      >
-                        Open
-                      </Link>
-                    </div>
-                  </div>
+                          {/* Summary & Vendor */}
+                          <div className="col-span-4 flex flex-col pr-4">
+                            <span className="text-slate-200 text-sm font-medium leading-snug truncate">
+                              {ticket.summary}
+                            </span>
+                            <div className="flex gap-2 mt-1.5">
+                              <span className="text-[9px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700/50 truncate max-w-[150px]">
+                                {ticket.vendor.name}
+                              </span>
+                              <span className="text-[9px] text-slate-500 bg-slate-800/50 px-1.5 py-0.5 rounded border border-slate-700/30 truncate max-w-[100px]">
+                                {ticket.vendor.category}
+                              </span>
+                            </div>
+                          </div>
 
-                  {/* Row 4: LOW Incident (Resolved) */}
-                  <div className="grid grid-cols-12 gap-4 px-5 py-4 items-center hover:bg-slate-800/30 transition-colors group opacity-60 hover:opacity-100">
-                    <div className="col-span-2 flex flex-col">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-white font-bold text-xs flex items-center gap-2 hover:text-blue-400 transition-colors"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />{" "}
-                        #INC-1049
-                      </Link>
-                      <span className="text-slate-400 text-[10px] mt-1 font-semibold bg-slate-800 border border-slate-700/50 px-1.5 py-0.5 rounded w-max">
-                        P4 - LOW
-                      </span>
-                    </div>
-                    <div className="col-span-4 flex flex-col pr-4">
-                      <span className="text-slate-300 text-sm font-medium leading-snug">
-                        Member Portal Password Reset Error
-                      </span>
-                      <div className="flex gap-2 mt-1.5">
-                        <span className="text-[9px] text-slate-500 bg-slate-800/50 px-1.5 py-0.5 rounded border border-slate-700/30">
-                          Auth Gateway
-                        </span>
-                      </div>
-                    </div>
-                    <div className="col-span-2 flex items-center">
-                      <span className="text-emerald-400 text-[11px] font-semibold bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                        <svg
-                          className="w-3 h-3"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth="2"
-                            d="M5 13l4 4L19 7"
-                          />
-                        </svg>
-                        RESOLVED
-                      </span>
-                    </div>
-                    <div className="col-span-2 flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
-                        AU
-                      </div>
-                      <span className="text-slate-400 text-xs">Admin User</span>
-                    </div>
-                    <div className="col-span-1 text-right flex flex-col items-end">
-                      <span className="text-emerald-400 font-bold text-xs">
-                        Cleared
-                      </span>
-                      <span className="text-slate-500 text-[10px]">
-                        10m ago
-                      </span>
-                    </div>
-                    <div className="col-span-1 text-right">
-                      <Link
-                        href="/incidents/INC-1055"
-                        className="text-slate-400 hover:text-slate-300 text-xs font-semibold px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded transition-colors border border-slate-700/50"
-                      >
-                        View
-                      </Link>
-                    </div>
-                  </div>
+                          {/* Status */}
+                          <div className="col-span-2 flex items-center">
+                            <span className="text-slate-400 text-[11px] font-semibold bg-slate-800 border border-slate-600/50 px-2.5 py-1 rounded-full flex items-center gap-1.5">
+                              <span className={`w-1.5 h-1.5 rounded-full ${ticket.status === 'OPEN' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
+                              {ticket.status}
+                            </span>
+                          </div>
+
+                          {/* Assignee */}
+                          <div className="col-span-2 flex items-center gap-2">
+                            {ticket.assignee ? (
+                              <span className="text-slate-200 text-xs font-semibold bg-slate-800 border border-slate-600/50 px-2 py-1 rounded">
+                                {ticket.assignee.name}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 text-xs italic">Unassigned</span>
+                            )}
+                          </div>
+
+
+                          {/* SLA Timer */}
+                          <div className="col-span-1 text-right flex flex-col items-end">
+                            {(() => {
+                              // 1. If it's already resolved, print Resolved in green
+                              if (ticket.resolvedAt) {
+                                return <span className="text-emerald-400 font-bold text-xs">Resolved</span>;
+                              }
+
+                              // 2. If it has no SLA deadline, just print No SLA
+                              if (!ticket.slaBreachAt) {
+                                return <span className="text-slate-500 font-bold text-xs">No SLA</span>;
+                              }
+
+                              // 3. The Traffic Light Math
+                              const now = new Date();
+                              const deadline = new Date(ticket.slaBreachAt);
+                              const isBreached = now > deadline;
+
+                              if (isBreached) {
+                                return (
+                                  <span className="text-red-500 font-bold text-xs animate-pulse bg-red-500/10 px-2 py-0.5 rounded border border-red-500/30">
+                                    BREACHED
+                                  </span>
+                                );
+                              }
+
+                              return (
+                                <span className="text-amber-400 font-bold text-xs">
+                                  Ticking
+                                </span>
+                              );
+                            })()}
+                          </div>
+
+
+                          {/* Action */}
+                          <div className="col-span-1 text-right">
+                            <Link
+                              href={`/incidents/${ticket.id}`}
+                              className="text-blue-400 hover:text-blue-300 text-xs font-semibold px-2 py-1 bg-blue-500/10 hover:bg-blue-500/20 rounded transition-colors border border-blue-500/20 inline-block"
+                            >
+                              Open
+                            </Link>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+
                 </div>
               </div>
             </div>
@@ -481,13 +365,25 @@ export default function IncidentsPage() {
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <button className="px-2 py-1 rounded bg-slate-800/50 hover:bg-slate-700/50 border border-slate-700/50 transition-colors">
-                  Prev
-                </button>
-                <span className="px-2">Page 1 of 3</span>
-                <button className="px-2 py-1 rounded bg-slate-800/50 hover:bg-slate-700/50 border border-slate-700/50 transition-colors">
-                  Next
-                </button>
+                {page > 1 ? (
+                  <Link href={createPageUrl(page - 1)} className="px-2 py-1 rounded bg-slate-800/50 hover:bg-slate-700/50 border border-slate-700/50 transition-colors">
+                    Prev
+                  </Link>
+                ) : (
+                  <button disabled className="px-2 py-1 rounded bg-slate-800/20 text-slate-600 border border-slate-700/30 cursor-not-allowed">
+                    Prev
+                  </button>
+                )}
+                <span className="px-2">Page {page} of {totalPages}</span>
+                {page < totalPages ? (
+                  <Link href={createPageUrl(page + 1)} className="px-2 py-1 rounded bg-slate-800/50 hover:bg-slate-700/50 border border-slate-700/50 transition-colors">
+                    Next
+                  </Link>
+                ) : (
+                  <button disabled className="px-2 py-1 rounded bg-slate-800/20 text-slate-600 border border-slate-700/30 cursor-not-allowed">
+                    Next
+                  </button>
+                )}
               </div>
             </div>
           </div>

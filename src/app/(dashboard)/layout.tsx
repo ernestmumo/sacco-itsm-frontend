@@ -1,13 +1,19 @@
 import Sidebar from "@/components/Sidebar";
 import Header from "@/components/Header";
+import { prisma } from "@/lib/prisma";
+import { Toaster } from "react-hot-toast";
 
-export default function DashboardLayout({
+
+export default async function DashboardLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
     <div className="min-h-screen bg-slate-50 font-mono relative overflow-x-hidden text-slate-800 antialiased selection:bg-blue-500 selection:text-white">
+      {/* Toast Notification Provider */}
+      <Toaster position="top-right" toastOptions={{ style: { background: '#1e293b', color: '#fff' } }} />
+
       {/* Ambient Background Blur Orbs */}
       <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
         <div className="absolute -top-32 -left-32 w-[550px] h-[550px] rounded-full bg-blue-400/20 blur-[120px] pointer-events-none" />
@@ -17,7 +23,8 @@ export default function DashboardLayout({
 
       {/* Floating Shell Components */}
       <Sidebar />
-      <Header />
+      <Header vendors={await prisma.vendor.findMany({ select: { id: true, name: true } })} />
+
 
       {/* Main Canvas Area */}
       <main className="mt-28 ml-[288px] mr-4 mb-4 relative z-10">

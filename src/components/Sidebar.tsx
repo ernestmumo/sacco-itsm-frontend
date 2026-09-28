@@ -2,9 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const { data: session } = useSession();
+  
+  const userRole = (session?.user as any)?.role || "MEMBER";
+  const userName = session?.user?.name || "Guest User";
+  const userInitials = userName.substring(0, 2).toUpperCase();
 
   const navItems = [
     {
@@ -101,32 +107,7 @@ export default function Sidebar() {
             />
           </svg>
         ),
-      },
-    {
-      name: "Settings",
-      href: "/settings",
-      icon: (
-        <svg
-          className="w-4 h-4 flex-shrink-0"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path
-            d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-          />
-          <path
-            d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-          />
-        </svg>
-      ),
-    },
+      }
   ];
 
   return (
@@ -176,28 +157,38 @@ export default function Sidebar() {
 
         {/* Navigation Link List */}
         <nav className="flex flex-col gap-1.5 mt-6">
-          {navItems.map((item) => {
-            const isActive =
-              item.href === "/"
-                ? pathname === item.href
-                : pathname === item.href || pathname.startsWith(`${item.href}/`);
-            return (
-              <Link
-                key={item.name}
-                href={item.href}
-                className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? "bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-500/30 font-medium"
-                    : "text-slate-500 hover:text-slate-900 hover:bg-white/60"
-                }`}
-              >
-                <span className={isActive ? "text-white" : "text-slate-400"}>
-                  {item.icon}
-                </span>
-                <span>{item.name}</span>
-              </Link>
-            );
-          })}
+          {navItems
+            .filter((item) => {
+              // Extremely simple RBAC for the UI:
+              if (userRole === "MEMBER") {
+                // Retail members only see the Dashboard (which will be built in Phase 7)
+                return item.name === "Dashboard";
+              }
+              // Admins and Developers see everything for now
+              return true;
+            })
+            .map((item) => {
+              const isActive =
+                item.href === "/"
+                  ? pathname === item.href
+                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              return (
+                <Link
+                  key={item.name}
+                  href={item.href}
+                  className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
+                    isActive
+                      ? "bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-md shadow-blue-500/30 font-medium"
+                      : "text-slate-500 hover:text-slate-900 hover:bg-white/60"
+                  }`}
+                >
+                  <span className={isActive ? "text-white" : "text-slate-400"}>
+                    {item.icon}
+                  </span>
+                  <span>{item.name}</span>
+                </Link>
+              );
+            })}
         </nav>
       </div>
 
@@ -211,14 +202,14 @@ export default function Sidebar() {
         }`}
       >
         <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center font-bold text-xs shadow-sm select-none">
-          AU
+          {userInitials}
         </div>
         <div className="overflow-hidden">
           <span className="text-xs font-semibold text-slate-900 block truncate">
-            Admin User
+            {userName}
           </span>
           <span className="text-[11px] text-slate-500 block truncate">
-            System Admin
+            {userRole}
           </span>
         </div>
         <div

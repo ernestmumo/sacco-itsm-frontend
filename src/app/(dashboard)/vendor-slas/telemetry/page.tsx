@@ -1,8 +1,116 @@
 import Link from "next/link";
+import { prisma } from "@/lib/prisma";
+import TelemetryCharts from "@/components/TelemetryCharts";
+import AutoRefresh from "@/components/AutoRefresh";
+import ExportButton from "@/components/ExportButton";
 
-export default function VendorTelemetryPage() {
+
+export default async function VendorTelemetryPage(props: {
+  searchParams: Promise<{ vendor?: string }>;
+}) {
+  const searchParams = await props.searchParams;
+
+  const vendors = await prisma.vendor.findMany({
+    orderBy: { name: "asc" },
+  });
+
+  const selectedSlug = searchParams.vendor || vendors[0]?.slug;
+
+
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+  const twentyFourHoursAgo = new Date();
+  twentyFourHoursAgo.setHours(twentyFourHoursAgo.getHours() - 24);
+
+  const activeVendor = await prisma.vendor.findUnique({
+    where: { slug: selectedSlug },
+    include: {
+      telemetryLogs: {
+        where: { timestamp: { gte: thirtyDaysAgo } },
+        orderBy: { timestamp: "asc" },
+      },
+      webhookLogs: {
+        orderBy: { timestamp: "desc" },
+        take: 5,
+      },
+      _count: {
+        select: {
+          webhookLogs: {
+            where: { timestamp: { gte: twentyFourHoursAgo } },
+          },
+        },
+      },
+    },
+  });
+
+  if (!activeVendor) return <div>Vendor not found</div>;
+
+  // 1. Calculate Uptime (30 days)
+  const totalPings = activeVendor.telemetryLogs.length;
+  const healthyPings = activeVendor.telemetryLogs.filter((p) => !p.isDegraded).length;
+  const uptime = totalPings > 0 ? ((healthyPings / totalPings) * 100).toFixed(2) : "100.00";
+
+  // 2. Calculate Avg Latency (24 hours)
+  const pings24h = activeVendor.telemetryLogs.filter(
+    (p) => p.timestamp >= twentyFourHoursAgo
+  );
+  const avgLatency =
+    pings24h.length > 0
+      ? Math.round(
+        pings24h.reduce((acc, curr) => acc + curr.latencyMs, 0) / pings24h.length
+      )
+      : 0;
+
+  const peakLatency = pings24h.length > 0
+    ? Math.max(...pings24h.map(p => p.latencyMs))
+    : 0;
+
+  // 3. 24h Chart Data (Group by hour)
+  const hourlyDataMap = new Map<string, { total: number; count: number }>();
+  pings24h.forEach((ping) => {
+    const hour = ping.timestamp.getHours().toString().padStart(2, "0") + ":00";
+    if (!hourlyDataMap.has(hour)) {
+      hourlyDataMap.set(hour, { total: 0, count: 0 });
+    }
+    const bucket = hourlyDataMap.get(hour)!;
+    bucket.total += ping.latencyMs;
+    bucket.count += 1;
+  });
+
+  const chartData = Array.from(hourlyDataMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([time, data]) => ({
+      time,
+      latency: Math.round(data.total / data.count),
+    }));
+
+  // 4. 30-Day Reliability Grid
+  const dailyGrid = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const dateStr = d.toISOString().split("T")[0];
+
+    const dayPings = activeVendor.telemetryLogs.filter(
+      (p) => p.timestamp.toISOString().split("T")[0] === dateStr
+    );
+
+    let status = "gray"; // No data
+    if (dayPings.length > 0) {
+      const hasDegraded = dayPings.some((p) => p.isDegraded);
+      status = hasDegraded ? "red" : "green";
+    }
+
+    dailyGrid.push({ date: d, status });
+  }
+
+  // 5. Total Failed Webhooks 24h
+  const failedWebhooks24h = activeVendor._count.webhookLogs;
+
   return (
     <div className="flex flex-col w-full font-mono">
+      <AutoRefresh intervalMs={5000} />
       {/* Top Header / Breadcrumb Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
@@ -67,7 +175,7 @@ export default function VendorTelemetryPage() {
         </div>
       </div>
 
-      {/* Main Content Canvas (Outer Frosted Glass Container) */}
+      {/* Main Content Canvas */}
       <div
         className="bg-slate-800/50 backdrop-blur-2xl border border-slate-500/40 rounded-3xl p-6 shadow-[0_20px_50px_rgba(0,0,0,0.5)] relative overflow-hidden mb-6"
         style={{
@@ -75,28 +183,27 @@ export default function VendorTelemetryPage() {
             "0 20px 50px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.1)",
         }}
       >
-        {/* Ambient Glow Orbs */}
         <div className="absolute -top-10 -right-10 w-96 h-96 rounded-full bg-blue-600/10 blur-[120px] pointer-events-none" />
         <div className="absolute -bottom-24 right-1/4 w-80 h-80 rounded-full bg-emerald-500/10 blur-[90px] pointer-events-none" />
 
         <div className="relative z-10 flex flex-col gap-6">
           {/* 1. Target System Tabs */}
           <div className="flex items-center gap-2 overflow-x-auto border-b border-slate-700/50 pb-4">
-            <button className="bg-blue-600 text-white font-bold text-xs rounded-xl px-4 py-2 shadow-lg shadow-blue-600/30 flex items-center gap-2 whitespace-nowrap">
-              Safaricom M-Pesa API
-            </button>
-            <button className="bg-slate-800/60 hover:bg-slate-700/60 text-slate-400 hover:text-slate-200 text-xs font-semibold rounded-xl px-4 py-2 border border-slate-700/50 transition-all whitespace-nowrap">
-              Fintech CBS Core
-            </button>
-            <button className="bg-slate-800/60 hover:bg-slate-700/60 text-slate-400 hover:text-slate-200 text-xs font-semibold rounded-xl px-4 py-2 border border-slate-700/50 transition-all whitespace-nowrap">
-              USSD Gateway
-            </button>
-            <button className="bg-slate-800/60 hover:bg-slate-700/60 text-slate-400 hover:text-slate-200 text-xs font-semibold rounded-xl px-4 py-2 border border-slate-700/50 transition-all whitespace-nowrap">
-              Central Switch (RTGS)
-            </button>
+            {vendors.map((v) => (
+              <Link
+                key={v.id}
+                href={`?vendor=${v.slug}`}
+                className={`${v.slug === selectedSlug
+                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/30"
+                  : "bg-slate-800/60 hover:bg-slate-700/60 text-slate-400 hover:text-slate-200 border border-slate-700/50"
+                  } font-bold text-xs rounded-xl px-4 py-2 transition-all whitespace-nowrap flex items-center gap-2`}
+              >
+                {v.name}
+              </Link>
+            ))}
           </div>
 
-          {/* 2. Top Metric Cards (Elevated Inner Glass Cards) */}
+          {/* 2. Top Metric Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <div
               className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 shadow-lg"
@@ -110,11 +217,17 @@ export default function VendorTelemetryPage() {
               </p>
               <div className="flex items-end gap-3">
                 <span className="text-3xl font-bold text-white tracking-tight">
-                  99.98%
+                  {uptime}%
                 </span>
-                <span className="text-emerald-400 text-xs font-bold flex items-center mb-1">
-                  ↑ 0.02%
-                </span>
+                {parseFloat(uptime) < 99.0 ? (
+                  <span className="text-red-400 text-xs font-bold flex items-center mb-1">
+                    Needs Attention
+                  </span>
+                ) : (
+                  <span className="text-emerald-400 text-xs font-bold flex items-center mb-1">
+                    Healthy
+                  </span>
+                )}
               </div>
             </div>
 
@@ -126,15 +239,18 @@ export default function VendorTelemetryPage() {
               }}
             >
               <p className="text-slate-400 text-[11px] font-semibold tracking-wider mb-2">
-                AVG ENDPOINT LATENCY
+                AVG ENDPOINT LATENCY (24h)
               </p>
               <div className="flex items-end gap-3">
                 <span className="text-3xl font-bold text-white tracking-tight">
-                  142<span className="text-lg text-slate-500">ms</span>
+                  {avgLatency === 0 ? "-" : avgLatency}
+                  <span className="text-lg text-slate-500">ms</span>
                 </span>
-                <span className="text-amber-400 text-xs font-bold flex items-center mb-1">
-                  +12ms peak
-                </span>
+                {peakLatency > 0 && (
+                  <span className="text-amber-400 text-xs font-bold flex items-center mb-1">
+                    {peakLatency}ms peak
+                  </span>
+                )}
               </div>
             </div>
 
@@ -146,22 +262,28 @@ export default function VendorTelemetryPage() {
               }}
             >
               <p className="text-slate-400 text-[11px] font-semibold tracking-wider mb-2">
-                WEBHOOK SUCCESS RATE
+                TOTAL FAILED WEBHOOKS (24h)
               </p>
               <div className="flex items-end gap-3">
                 <span className="text-3xl font-bold text-white tracking-tight">
-                  99.10%
+                  {failedWebhooks24h}
                 </span>
-                <span className="text-red-400 text-xs font-bold flex items-center mb-1">
-                  ↓ 0.4%
-                </span>
+                {failedWebhooks24h > 0 ? (
+                  <span className="text-red-400 text-xs font-bold flex items-center mb-1">
+                    Action Required
+                  </span>
+                ) : (
+                  <span className="text-emerald-400 text-xs font-bold flex items-center mb-1">
+                    Perfect Delivery
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* 3. Visualizations Row (Elevated Glass Chart Containers) */}
+          {/* 3. Visualizations Row */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Chart Container 1: 30-Day Uptime Bar */}
+            {/* Chart Container 1: 30-Day Uptime Grid */}
             <div
               className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 flex flex-col shadow-lg"
               style={{
@@ -177,29 +299,29 @@ export default function VendorTelemetryPage() {
                   Daily Aggregation
                 </span>
               </div>
+
               <div className="flex-1 flex items-end justify-between gap-1 h-32 mt-auto">
-                {[...Array(30)].map((_, i) => {
-                  const isOutage = i === 12;
-                  const isDip = i === 24;
-                  const height = isOutage ? "h-2" : isDip ? "h-12" : "h-24";
-                  const color = isOutage
+                {dailyGrid.map((day, i) => {
+                  const height = day.status === "red" ? "h-2" : day.status === "gray" ? "h-6" : "h-24";
+                  const color = day.status === "red"
                     ? "bg-red-500"
-                    : isDip
-                      ? "bg-amber-400"
+                    : day.status === "gray"
+                      ? "bg-slate-700"
                       : "bg-emerald-500";
                   return (
                     <div
                       key={i}
                       className={`w-full rounded-t-sm opacity-80 hover:opacity-100 transition-opacity cursor-pointer ${height} ${color}`}
-                      title={`Day ${i + 1}: ${isOutage ? "Outage Detected" : "Healthy"}`}
+                      title={`${day.date.toDateString()}: ${day.status === "red" ? "Outage Detected" : day.status === "green" ? "Healthy" : "No Data"
+                        }`}
                     />
                   );
                 })}
               </div>
               <div className="flex justify-between text-[10px] text-slate-500 mt-3 pt-3 border-t border-slate-700/60">
-                <span>Aug 23</span>
-                <span>Sep 7</span>
-                <span>Sep 22 (Today)</span>
+                <span>{dailyGrid[0].date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+                <span>{dailyGrid[Math.floor(dailyGrid.length / 2)].date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+                <span>Today</span>
               </div>
             </div>
 
@@ -219,49 +341,19 @@ export default function VendorTelemetryPage() {
                   Live Polling
                 </span>
               </div>
-              <div className="flex-1 relative h-32 w-full mt-auto bg-slate-900/60 rounded-xl overflow-hidden border border-slate-700/50">
-                <svg
-                  viewBox="0 0 100 30"
-                  preserveAspectRatio="none"
-                  className="w-full h-full opacity-80"
-                >
-                  <path
-                    d="M0,25 L10,23 L20,24 L30,15 L40,10 L50,18 L60,20 L70,5 L80,22 L90,24 L100,23"
-                    fill="none"
-                    stroke="#3b82f6"
-                    strokeWidth="1.5"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M0,30 L0,25 L10,23 L20,24 L30,15 L40,10 L50,18 L60,20 L70,5 L80,22 L90,24 L100,23 L100,30 Z"
-                    fill="url(#gradientBlue)"
-                    stroke="none"
-                  />
-                  <defs>
-                    <linearGradient
-                      id="gradientBlue"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.3" />
-                      <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-                </svg>
-                <div className="absolute top-[10%] left-[70%] w-2 h-2 bg-amber-400 rounded-full ring-2 ring-slate-900 shadow-[0_0_8px_rgba(251,191,36,0.8)]" />
-              </div>
-              <div className="flex justify-between text-[10px] text-slate-500 mt-3 pt-3 border-t border-slate-700/60">
-                <span>00:00</span>
-                <span>08:00</span>
-                <span>16:00</span>
-                <span>Now</span>
+              <div className="flex-1 relative h-32 w-full mt-auto rounded-xl overflow-hidden">
+                {chartData.length > 0 ? (
+                  <TelemetryCharts data={chartData} />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-slate-900/60 border border-slate-700/50 rounded-xl">
+                    <span className="text-slate-500 text-xs">No telemetry data for the last 24h</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
 
-          {/* 4. Webhook Failure Logs (Glass Table Widget) */}
+          {/* 4. Webhook Failure Logs */}
           <div
             className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 shadow-lg flex flex-col"
             style={{
@@ -273,9 +365,9 @@ export default function VendorTelemetryPage() {
               <h3 className="text-sm font-bold text-slate-200">
                 Recent Webhook Delivery Failures
               </h3>
-              <button className="text-xs bg-slate-900/80 hover:bg-slate-700/60 text-slate-300 px-3 py-1.5 rounded-xl transition-colors border border-slate-700/60">
-                Export Payload Logs
-              </button>
+              <ExportButton logs={activeVendor.webhookLogs} vendorSlug={activeVendor.slug} />
+
+
             </div>
 
             <div className="overflow-x-auto">
@@ -284,88 +376,53 @@ export default function VendorTelemetryPage() {
                 <div className="grid grid-cols-12 gap-4 pb-2.5 border-b border-slate-700/60 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
                   <div className="col-span-2">TIMESTAMP</div>
                   <div className="col-span-3">ENDPOINT / EVENT</div>
-                  <div className="col-span-2">HTTP STATUS</div>
+                  <div className="col-span-2">VENDOR STATUS</div>
                   <div className="col-span-4">PAYLOAD ERROR</div>
                   <div className="col-span-1 text-right">RETRY</div>
                 </div>
 
-                {/* Row 1 */}
-                <div className="grid grid-cols-12 gap-4 py-3 border-b border-slate-700/30 items-center text-xs text-slate-300 hover:bg-slate-700/20 transition-colors">
-                  <div className="col-span-2 text-slate-400">14:22:05 EAT</div>
-                  <div className="col-span-3 flex flex-col">
-                    <span className="font-semibold text-slate-200 truncate">
-                      /api/v1/b2c/result
-                    </span>
-                    <span className="text-[10px] text-slate-500 font-mono">
-                      B2C_PAYMENT_COMPLETED
-                    </span>
+                {/* Rows */}
+                {activeVendor.webhookLogs.length === 0 ? (
+                  <div className="py-6 text-center text-slate-500 text-xs">
+                    No failed webhooks logged for this vendor.
                   </div>
-                  <div className="col-span-2">
-                    <span className="bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.5 rounded text-[10px] font-bold">
-                      504 GATEWAY TIMEOUT
-                    </span>
-                  </div>
-                  <div className="col-span-4 text-[10px] font-mono text-slate-400 truncate">
-                    {"{ 'error': 'Upstream connection reset by peer' }"}
-                  </div>
-                  <div className="col-span-1 text-right">
-                    <button className="text-blue-400 hover:text-blue-300 hover:underline">
-                      Retry
-                    </button>
-                  </div>
-                </div>
+                ) : (
+                  activeVendor.webhookLogs.map((log) => (
+                    <div key={log.id} className="grid grid-cols-12 gap-4 py-3 border-b border-slate-700/30 items-center text-xs text-slate-300 hover:bg-slate-700/20 transition-colors">
+                      <div className="col-span-2 text-slate-400">
+                        {log.timestamp.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                      </div>
+                      <div className="col-span-3 flex flex-col">
+                        <span className="font-semibold text-slate-200 truncate">
+                          {log.targetEndpoint}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {log.eventType}
+                        </span>
+                      </div>
+                      <div className="col-span-2 flex flex-col items-start gap-1.5">
+                        {/* 1. The crisp Status Code Badge */}
+                        <span className="bg-red-500/20 text-red-400 border border-red-500/30 px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase shadow-[0_0_8px_rgba(239,68,68,0.2)]">
+                          {log.statusCode || "ERR_UNKNOWN"}
+                        </span>
 
-                {/* Row 2 */}
-                <div className="grid grid-cols-12 gap-4 py-3 border-b border-slate-700/30 items-center text-xs text-slate-300 hover:bg-slate-700/20 transition-colors">
-                  <div className="col-span-2 text-slate-400">09:14:12 EAT</div>
-                  <div className="col-span-3 flex flex-col">
-                    <span className="font-semibold text-slate-200 truncate">
-                      /api/v1/c2b/validation
-                    </span>
-                    <span className="text-[10px] text-slate-500 font-mono">
-                      C2B_VALIDATION_REQ
-                    </span>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded text-[10px] font-bold">
-                      401 UNAUTHORIZED
-                    </span>
-                  </div>
-                  <div className="col-span-4 text-[10px] font-mono text-slate-400 truncate">
-                    {"{ 'error': 'Invalid signature or expired token' }"}
-                  </div>
-                  <div className="col-span-1 text-right">
-                    <button className="text-blue-400 hover:text-blue-300 hover:underline">
-                      Retry
-                    </button>
-                  </div>
-                </div>
+                        {/* 2. The human-readable explanation */}
+                        <span className="text-[10px] text-slate-400 leading-tight pr-4">
+                          {log.errorMessage}
+                        </span>
+                      </div>
 
-                {/* Row 3 */}
-                <div className="grid grid-cols-12 gap-4 py-3 items-center text-xs text-slate-300 hover:bg-slate-700/20 transition-colors">
-                  <div className="col-span-2 text-slate-400">02:45:59 EAT</div>
-                  <div className="col-span-3 flex flex-col">
-                    <span className="font-semibold text-slate-200 truncate">
-                      /api/v1/b2c/queue-timeout
-                    </span>
-                    <span className="text-[10px] text-slate-500 font-mono">
-                      B2C_TIMEOUT
-                    </span>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.5 rounded text-[10px] font-bold">
-                      500 INTERNAL SERVER
-                    </span>
-                  </div>
-                  <div className="col-span-4 text-[10px] font-mono text-slate-400 truncate">
-                    {"{ 'error': 'Database lock wait timeout exceeded' }"}
-                  </div>
-                  <div className="col-span-1 text-right">
-                    <button className="text-blue-400 hover:text-blue-300 hover:underline">
-                      Retry
-                    </button>
-                  </div>
-                </div>
+                      <div className="col-span-4 text-[10px] font-mono text-slate-400 truncate">
+                        {JSON.stringify(log.payload)}
+                      </div>
+                      <div className="col-span-1 text-right">
+                        <button className="text-blue-400 hover:text-blue-300 hover:underline">
+                          Retry
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>

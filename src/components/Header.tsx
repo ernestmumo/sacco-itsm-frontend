@@ -1,5 +1,14 @@
-export default function Header() {
+"use client";
+import { useState } from "react";
+import NewTicketModal from "@/components/NewTicketModal";
+interface HeaderProps {
+  vendors?: { id: string; name: string }[];
+}
+
+export default function Header({ vendors = [] }: HeaderProps) {
+  const [isModalOpen, setIsModalOpen] = useState(false);
   return (
+    <>
     <header className="fixed top-4 left-[288px] right-4 h-20 rounded-2xl z-30 px-6 flex items-center justify-between bg-white/60 backdrop-blur-xl border border-white shadow-sm">
       <div className="flex items-center">
         <div>
@@ -39,6 +48,7 @@ export default function Header() {
         </button>
 
         <button
+          onClick={() => setIsModalOpen(true)}
           className="bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm px-5 py-2.5 rounded-xl shadow-md shadow-blue-600/20 hover:shadow-blue-600/30 flex items-center gap-2 transition-all active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-blue-500/50"
           type="button"
         >
@@ -58,6 +68,13 @@ export default function Header() {
           <span>New Ticket</span>
         </button>
       </div>
+
     </header>
+          <NewTicketModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        vendors={vendors}
+      />
+    </>
   );
 }

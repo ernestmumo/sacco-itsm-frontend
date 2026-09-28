@@ -1,0 +1,251 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 1. Core Vendor Entity
+model Vendor {
+  id        String   @id @default(uuid())
+  name      String   // e.g., "Safaricom M-Pesa"
+  slug      String   @unique // e.g., "safaricom-mpesa"
+  category  String   // e.g., "Payment Gateway", "Core Banking"
+  status    VendorStatus @default(OPERATIONAL)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relationships
+  slaContract   SlaContract?
+  telemetryLogs TelemetryLog[]
+  webhookLogs   WebhookLog[]
+  tickets       Ticket[]
+}
+
+enum VendorStatus {
+  OPERATIONAL
+  DEGRADED
+  OUTAGE
+}
+
+// 2. SLA Contract Rules
+model SlaContract {
+  id             String   @id @default(uuid())
+  vendorId       String   @unique
+  uptimeTarget   Float    // e.g., 99.98
+  maxLatencyMs   Int      // e.g., 200 (milliseconds)
+  
+  vendor         Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+}
+
+// 3. Time-Series Telemetry Ping Logs
+model TelemetryLog {
+  id           String   @id @default(uuid())
+  vendorId     String
+  timestamp    DateTime @default(now())
+  latencyMs    Int      // How long the ping took
+  statusCode   Int      // e.g., 200, 500, 504
+  isDegraded   Boolean  @default(false)
+
+  vendor       Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@index([vendorId, timestamp]) // Speeds up graph loading
+}
+
+// 4. Webhook Failure Logs
+model WebhookLog {
+  id             String   @id @default(uuid())
+  vendorId       String
+  timestamp      DateTime @default(now())
+  eventType      String   // e.g., "B2C_PAYMENT_COMPLETED"
+  targetEndpoint String   // e.g., "/api/v1/b2c/result"
+  payload        Json     // The raw JSON data sent
+  errorMessage   String
+  statusCode     String?
+  resolved       Boolean  @default(false)
+
+  vendor         Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+}
+
+// 5. Support Tickets
+model Ticket {
+  id          String         @id @default(uuid())
+  vendorId    String
+  severity    TicketSeverity
+  summary     String
+  description String
+  status      TicketStatus   @default(OPEN)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  // --- NEW COLUMNS FOR SLA & ASSIGNMENT ---
+  assigneeId  String?
+  resolvedAt  DateTime?
+  slaBreachAt DateTime?
+  // ----------------------------------------
+
+  // --- PHASE 2: REGULATORY TIMERS ---
+  isSecurityIncident Boolean   @default(false)
+  cbkReportedAt      DateTime?
+  containsPII        Boolean   @default(false)
+  dpaNotifiedAt      DateTime?
+  // ----------------------------------
+
+  // --- CHUNK 5: VENDOR ESCALATION PROTOCOL ---
+  escalationRequested Boolean @default(false)
+  // -------------------------------------------
+
+  vendor      Vendor         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  // --- NEW FOREIGN KEY RELATION ---
+  assignee    User?          @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  // --- AUDIT TRAIL RELATION ---
+  activities  TicketActivity[]
+}
+
+
+enum TicketSeverity {
+  LOW
+  MEDIUM
+  CRITICAL
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+// 6. User Management & Authentication
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String   // Hashed password for NextAuth
+  name      String
+  role      Role     @default(MEMBER)
+  employeeId String? @unique // Nullable: Only IT staff get this
+  
+  // One-to-Many Relation: A user can be assigned multiple tickets
+  tickets   Ticket[] 
+
+  // --- AUDIT TRAIL RELATION ---
+  activities TicketActivity[]
+
+  // --- PHASE 5: NOTIFICATION ENGINE PREFERENCES ---
+  alertInAppCritical Boolean @default(true)
+  alertEmailCritical Boolean @default(true)
+  
+  alertInAppHigh     Boolean @default(true)
+  alertEmailHigh     Boolean @default(true)
+  
+  alertInAppMedium   Boolean @default(true)
+  alertEmailMedium   Boolean @default(false)
+  
+  alertInAppLow      Boolean @default(false)
+  alertEmailLow      Boolean @default(false)
+}
+
+enum Role {
+  MEMBER
+  ADMIN
+  DEVELOPER
+}
+
+// 6.5. Human Resources: Staff Security Whitelist
+model StaffWhitelist {
+  id           String @id @default(uuid())
+  employeeId   String @unique
+  assignedRole Role
+  isActive     Boolean @default(true)
+  
+  createdAt    DateTime @default(now())
+}
+
+// 7. The Immutable Audit Trail
+model TicketActivity {
+  id        String       @id @default(uuid())
+  ticketId  String
+  userId    String?      // Optional: automated system actions don't have a specific user
+
+  type      ActivityType
+  content   String       @db.Text
+
+  createdAt DateTime     @default(now())
+
+  // Relations
+  ticket    Ticket       @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user      User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+}
+
+enum ActivityType {
+  SYSTEM_ALERT
+  ASSIGNMENT
+  ESCALATION
+  COMMENT
+}
+
+// ----------------------------------------------------
+// PHASE 1: COMPLIANCE & REGULATORY ARCHITECTURE
+// ----------------------------------------------------
+
+// 8. Regulatory Frameworks (SASRA, CBK, DPA)
+model RegulatoryFramework {
+  id           String             @id @default(uuid())
+  name         String             // e.g., "SASRA Prudential Guidelines"
+  abbreviation String             @unique // e.g., "SASRA"
+  description  String?            @db.Text
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  reports      ComplianceReport[]
+}
+
+// 9. Compliance Reports (The Audit Ledger)
+model ComplianceReport {
+  id           String                 @id @default(uuid())
+  reportCode   String                 @unique // e.g., "REP-2026-Q3"
+  title        String                 // e.g., "SASRA Quarterly Asset & IT Security Report"
+  description  String?                @db.Text
+  clause       String?                // e.g., "SASRA Sec. 42"
+  status       ComplianceReportStatus @default(AUDIT_READY)
+  auditDate    DateTime               @default(now())
+  
+  frameworkId  String
+  framework    RegulatoryFramework    @relation(fields: [frameworkId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+}
+
+enum ComplianceReportStatus {
+  COMPLIANT
+  AUDIT_READY
+  VERIFIED_SIGNED
+  FLAGGED
+  NON_COMPLIANT
+}
+
+// 10. System Config Telemetry (For UI Banners)
+model SystemTelemetry {
+  key   String @id // e.g., "DATA_LOCALIZATION"
+  value String     // e.g., "KENYA (TIER 3 DC)"
+}
+
+// ----------------------------------------------------
+// PHASE 2: COMPLIANCE ENGINE & FINANCIALS
+// ----------------------------------------------------
+
+// 11. Financial Metrics (For SASRA Liquidity Rules)
+model FinancialMetric {
+  id             String   @id @default(uuid())
+  date           DateTime @default(now())
+  metricType     String   // e.g., "LIQUIDITY_RATIO"
+  value          Float    // e.g., 14.5
+  isBelowTarget  Boolean  @default(false)
+}

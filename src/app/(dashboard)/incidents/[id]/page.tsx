@@ -1,11 +1,46 @@
 import Link from "next/link";
+import { SlaTimer } from "@/components/SlaTimer";
+import { AssignAgentDropdown } from "@/components/AssignAgentDropdown";
+import { ActivityInput } from "@/components/ActivityInput";
 
 interface PageProps {
   params: Promise<{ id: string }>;
 }
 
+import { prisma } from "@/lib/prisma";
+import { TicketNotFound } from "@/components/TicketNotFound";
+
 export default async function IncidentDetailPage({ params }: PageProps) {
   const { id } = await params;
+
+  // --- PHASE 1: THE SERVER FETCH ---
+  // We fetch exactly one row from the database using its ID.
+  // We use `include` to grab the connected Vendor and Assignee automatically!
+  const ticket = await prisma.ticket.findUnique({
+    where: { id },
+    include: {
+      vendor: true,
+      assignee: true,
+      activities: {
+        orderBy: { createdAt: 'asc' },
+        include: { user: true }
+      }
+    }
+  });
+
+  // --- PHASE 4 (CHUNK 2): FETCH THE DISPATCH ROSTER ---
+  // We query the database for all users who have the role of DEVELOPER.
+  // This gives the Admin the "roster" they need to reassign tickets.
+  const developers = await prisma.user.findMany({
+    where: { role: "DEVELOPER" }
+  });
+  // ----------------------------------------------------
+
+  // If someone types a random ID in the URL that doesn't exist, show our animated error card!
+  if (!ticket) {
+    return <TicketNotFound />;
+  }
+  // ---------------------------------
 
   return (
     <div className="flex flex-col w-full font-mono">
@@ -37,25 +72,39 @@ export default async function IncidentDetailPage({ params }: PageProps) {
           </div>
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-bold text-white tracking-tight">
-              Ticket #{id.toUpperCase()}
+              Ticket #{ticket.id.split('-')[0].toUpperCase()}
             </h2>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/30">
-              P1 - CRITICAL
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+              ticket.severity === 'CRITICAL' ? 'bg-red-500/20 text-red-300 border-red-500/30' :
+              ticket.severity === 'MEDIUM' ? 'bg-amber-500/20 text-amber-300 border-amber-500/30' :
+              'bg-blue-500/20 text-blue-300 border-blue-500/30'
+            }`}>
+              {ticket.severity}
             </span>
           </div>
         </div>
 
         {/* Action Controls */}
         <div className="flex items-center gap-2">
-          <button className="bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 border border-slate-700/60 text-xs font-semibold px-3 py-2 rounded-xl transition-all">
-            Reassign Agent
+          {/* Chunk 3: The Command Center Dropdown */}
+          <AssignAgentDropdown 
+            ticketId={ticket.id} 
+            developers={developers} 
+            currentAssigneeId={ticket.assigneeId} 
+          />
+          {/* Chunk 5: The Vendor Escalation Protocol (The Red Telephone) */}
+          <button 
+            disabled={!ticket.escalationRequested}
+            title={!ticket.escalationRequested ? "A Developer must request an escalation first" : "Escalate to Vendor"}
+            className={`text-xs font-semibold px-4 py-2 rounded-xl shadow-md transition-all ${
+              ticket.escalationRequested 
+                ? "bg-purple-600 hover:bg-purple-500 text-white animate-pulse shadow-purple-600/50 cursor-pointer" 
+                : "bg-slate-700/30 text-slate-500 border border-slate-700/30 cursor-not-allowed"
+            }`}
+          >
+            {ticket.escalationRequested ? "Execute Vendor Escalation" : "Escalate to Vendor (Locked)"}
           </button>
-          <button className="bg-purple-600/80 hover:bg-purple-500 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-md transition-all">
-            Escalate to Vendor
-          </button>
-          <button className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2 rounded-xl shadow-lg shadow-emerald-600/30 transition-all">
-            Mark Resolved
-          </button>
+          {/* Chunk 1: The "Mark Resolved" button was intentionally purged from the Admin side to enforce RBAC bounds. */}
         </div>
       </div>
 
@@ -82,11 +131,11 @@ export default async function IncidentDetailPage({ params }: PageProps) {
           >
             <div>
               <h3 className="text-base font-bold text-white mb-1">
-                M-Pesa B2C Float Sync Failure
+                {ticket.summary}
               </h3>
               <p className="text-xs text-slate-400">
-                Target Endpoint:{" "}
-                <span className="text-slate-200">/api/v1/b2c/result</span>
+                Vendor ID:{" "}
+                <span className="text-slate-200">{ticket.vendor.name}</span>
               </p>
             </div>
             <div className="flex items-center gap-6 text-xs">
@@ -94,15 +143,13 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                 <span className="text-slate-500 block text-[10px] uppercase">
                   Assignee
                 </span>
-                <span className="text-slate-200 font-semibold">E. Njoroge</span>
+                <span className="text-slate-200 font-semibold">{ticket.assignee?.name || 'Unassigned'}</span>
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px] uppercase">
                   Contractual SLA
                 </span>
-                <span className="text-red-400 font-bold">
-                  00:08:14 remaining
-                </span>
+                <SlaTimer slaBreachAt={ticket.slaBreachAt} resolvedAt={ticket.resolvedAt} />
               </div>
               <div>
                 <span className="text-slate-500 block text-[10px] uppercase">
@@ -130,22 +177,11 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                   Diagnostic Ingress Log Trace
                 </h4>
                 <span className="text-[10px] bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.5 rounded">
-                  HTTP 504
+                  RAW PAYLOAD
                 </span>
               </div>
-              <div className="bg-slate-900/90 border border-slate-700/80 rounded-xl p-4 font-mono text-xs text-emerald-400 overflow-x-auto shadow-inner flex-1">
-                <pre>{`{
-  "timestamp": "2026-09-22T08:24:12Z",
-  "incident_id": "${id}",
-  "vendor": "Safaricom_Mpesa_B2C",
-  "http_status": 504,
-  "gateway_response": {
-    "error_code": "TELCO_TIMEOUT_PEER_RESET",
-    "message": "TLS Handshake reset by upstream node 196.201.214.12",
-    "retries_exhausted": 3,
-    "float_ledger_locked": true
-  }
-}`}</pre>
+              <div className="bg-slate-900/90 border border-slate-700/80 rounded-xl p-4 font-mono text-xs text-emerald-400 overflow-x-auto shadow-inner flex-1 whitespace-pre-wrap">
+                {ticket.description}
               </div>
             </div>
 
@@ -161,53 +197,39 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                 Activity Timeline &amp; Escalation Notes
               </h4>
 
-              <div className="space-y-4 flex-1 text-xs">
-                <div className="flex gap-3 border-l-2 border-blue-500 pl-3">
-                  <div className="flex flex-col">
-                    <span className="text-slate-200 font-semibold">
-                      Assigned to E. Njoroge
-                    </span>
-                    <span className="text-slate-400 text-[10px]">
-                      08:16 AM EAT - System Dispatch
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex gap-3 border-l-2 border-amber-500 pl-3">
-                  <div className="flex flex-col">
-                    <span className="text-amber-300 font-semibold">
-                      Vendor Bridge Opened
-                    </span>
-                    <span className="text-slate-400 text-[10px]">
-                      08:18 AM EAT - Automated Telemetry Trigger
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex gap-3 border-l-2 border-slate-600 pl-3">
-                  <div className="flex flex-col">
-                    <span className="text-slate-300">
-                      Investigating network route degradation at Safaricom
-                      DC-02.
-                    </span>
-                    <span className="text-slate-500 text-[10px]">
-                      08:21 AM EAT by E. Njoroge
-                    </span>
-                  </div>
-                </div>
+              <div className="space-y-4 flex-1 text-xs overflow-y-auto max-h-[250px] pr-2">
+                {ticket.activities.length === 0 ? (
+                  <div className="text-slate-500 italic mt-2">No activity recorded yet.</div>
+                ) : (
+                  ticket.activities.map((activity) => (
+                    <div 
+                      key={activity.id} 
+                      className={`flex gap-3 border-l-2 pl-3 ${
+                        activity.type === 'ASSIGNMENT' ? 'border-blue-500' :
+                        activity.type === 'SYSTEM_ALERT' ? 'border-amber-500' :
+                        activity.type === 'ESCALATION' ? 'border-purple-500' :
+                        'border-slate-600'
+                      }`}
+                    >
+                      <div className="flex flex-col">
+                        <span className={`font-semibold ${
+                          activity.type === 'SYSTEM_ALERT' ? 'text-amber-300' : 
+                          activity.type === 'ESCALATION' ? 'text-purple-400' : 
+                          'text-slate-200'
+                        }`}>
+                          {activity.content}
+                        </span>
+                        <span className="text-slate-400 text-[10px] mt-0.5">
+                          {new Date(activity.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - {activity.user ? activity.user.name : "System Action"}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
 
-              {/* Add Note Input */}
-              <div className="mt-4 pt-3 border-t border-slate-700/60 flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Add resolution note or action log..."
-                  className="bg-slate-900/60 border border-slate-700/50 text-slate-200 text-xs px-3 py-2 rounded-xl focus:outline-none focus:border-blue-500 flex-1 placeholder-slate-500"
-                />
-                <button className="bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-3 py-2 rounded-xl transition-all">
-                  Post
-                </button>
-              </div>
+              {/* Chunk 4: The Communication Bridge (Manual Comments) */}
+              <ActivityInput ticketId={ticket.id} />
             </div>
           </div>
         </div>

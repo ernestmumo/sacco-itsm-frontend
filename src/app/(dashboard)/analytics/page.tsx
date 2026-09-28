@@ -1,6 +1,232 @@
 import Link from "next/link";
+import { prisma } from "@/lib/prisma";
+import MttrChart from "@/components/MttrChart";
 
-export default function PerformanceAnalyticsPage() {
+export default async function PerformanceAnalyticsPage() {
+  // --- CHUNK 1: DATE SCOPING & DATA FETCHING ---
+  
+  // 1. Establish Temporal Boundaries
+  // We need to define exactly what "now", "7 days ago", and "14 days ago" mean
+  // in order to pull the correct subset of data for our dynamic charts.
+  const now = new Date();
+  
+  const sevenDaysAgo = new Date(now.getTime());
+  sevenDaysAgo.setDate(now.getDate() - 7);
+  
+  const fourteenDaysAgo = new Date(now.getTime());
+  fourteenDaysAgo.setDate(now.getDate() - 14);
+
+  // 2. Fetch Current Period Data (The primary dataset for our charts)
+  // We only pull tickets where 'createdAt' is greater than or equal to 7 days ago.
+  const currentPeriodTickets = await prisma.ticket.findMany({
+    where: {
+      createdAt: {
+        gte: sevenDaysAgo,
+      },
+    },
+  });
+
+  // 3. Fetch Previous Period Data (For calculating trend velocity)
+  // We pull tickets created between 14 and 7 days ago. This acts as our baseline
+  // to mathematically prove if the team is getting faster or slower.
+  const previousPeriodTickets = await prisma.ticket.findMany({
+    where: {
+      createdAt: {
+        gte: fourteenDaysAgo,
+        lt: sevenDaysAgo,
+      },
+    },
+  });
+
+  // --- CHUNK 2: KPI METRIC CALCULATIONS ---
+
+  // Helper function to calculate Average MTTR in minutes for an array of tickets
+  const calculateAverageMTTR = (tickets: any[]) => {
+    const resolvedTickets = tickets.filter((t: any) => t.resolvedAt !== null);
+    if (resolvedTickets.length === 0) return 0;
+
+    const totalMs = resolvedTickets.reduce((sum: number, t: any) => {
+      const ms = new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime();
+      return sum + Math.max(0, ms);
+    }, 0);
+
+    return Math.round(totalMs / resolvedTickets.length / 60000); // 60000 ms in a minute
+  };
+
+  // 1. Calculate MTTR for both periods
+  const currentMTTR = calculateAverageMTTR(currentPeriodTickets);
+  const previousMTTR = calculateAverageMTTR(previousPeriodTickets);
+
+  // 2. Calculate MTTR Trend
+  let mttrTrendText = "No change";
+  let mttrTrendIsFaster = true;
+
+  if (previousMTTR > 0 && currentMTTR > 0) {
+    const difference = previousMTTR - currentMTTR; 
+    const mttrTrendPercent = Math.round((Math.abs(difference) / previousMTTR) * 100);
+    
+    if (difference > 0) {
+      mttrTrendIsFaster = true;
+      mttrTrendText = `↓ ${mttrTrendPercent}% faster`;
+    } else if (difference < 0) {
+      mttrTrendIsFaster = false;
+      mttrTrendText = `↑ ${mttrTrendPercent}% slower`;
+    }
+  } else if (previousMTTR === 0 && currentMTTR > 0) {
+    mttrTrendText = `New data`;
+  }
+
+  // 3. Calculate SLA Breach Rate for the Current Period
+  const breachedTickets = currentPeriodTickets.filter((t) => {
+    if (!t.slaBreachAt) return false;
+    
+    const breachTime = new Date(t.slaBreachAt).getTime();
+    if (t.resolvedAt) {
+      // If resolved, did it resolve after the breach time?
+      return new Date(t.resolvedAt).getTime() > breachTime;
+    }
+    // If not resolved, is it currently past the breach time?
+    return now.getTime() > breachTime;
+  });
+
+  const breachCount = breachedTickets.length;
+  const totalTickets = currentPeriodTickets.length;
+  const breachRatePercent = totalTickets > 0 ? ((breachCount / totalTickets) * 100).toFixed(1) : "0.0";
+  const isBreachCritical = parseFloat(breachRatePercent) >= 5.0;
+
+  // --- CHUNK 3: 7-DAY MTTR LINE CHART MATH ---
+  const dailyMTTRs = [0, 0, 0, 0, 0, 0, 0];
+  const dayLabels = ["", "", "", "", "", "", ""];
+
+  for (let i = 0; i < 7; i++) {
+    const dayStart = new Date(sevenDaysAgo.getTime());
+    dayStart.setDate(dayStart.getDate() + i);
+    dayStart.setHours(0, 0, 0, 0);
+
+    const dayEnd = new Date(dayStart.getTime());
+    dayEnd.setHours(23, 59, 59, 999);
+
+    dayLabels[i] = dayStart.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase();
+
+    const dayTickets = currentPeriodTickets.filter(t => {
+      const ticketTime = new Date(t.createdAt).getTime();
+      return ticketTime >= dayStart.getTime() && ticketTime <= dayEnd.getTime();
+    });
+
+    dailyMTTRs[i] = calculateAverageMTTR(dayTickets);
+  }
+
+  // Format Data for Recharts
+  const chartData = dailyMTTRs.map((mttr, index) => ({
+    day: dayLabels[index],
+    mttr: mttr
+  }));
+  // --- END CHUNK 3 ---
+
+  // --- CHUNK 4: TICKET VOLUME & TEMPORAL HEATMAP ---
+  const timeBlocks = [
+    { label: "00-06", min: 0, max: 6 },
+    { label: "06-12", min: 6, max: 12 },
+    { label: "12-18", min: 12, max: 18 },
+    { label: "18-24", min: 18, max: 24 }
+  ];
+
+  // Matrix: 4 TimeBlocks x 7 Days
+  const heatmapMatrix = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0]
+  ];
+
+  let maxHeat = 0;
+  let highestVolumeBlock = { day: "", time: "", count: 0 };
+
+  currentPeriodTickets.forEach((t: any) => {
+    const d = new Date(t.createdAt);
+    // Find the correct column index by comparing against sevenDaysAgo
+    const diffTime = Math.abs(d.getTime() - sevenDaysAgo.getTime());
+    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+    
+    // Bounds check to ensure ticket belongs to our 7 displayed columns
+    if (diffDays >= 0 && diffDays < 7) {
+      const hour = d.getHours();
+      let blockIndex = -1;
+      
+      if (hour >= 0 && hour < 6) blockIndex = 0;
+      else if (hour >= 6 && hour < 12) blockIndex = 1;
+      else if (hour >= 12 && hour < 18) blockIndex = 2;
+      else if (hour >= 18 && hour < 24) blockIndex = 3;
+
+      if (blockIndex !== -1) {
+        heatmapMatrix[blockIndex][diffDays]++;
+        if (heatmapMatrix[blockIndex][diffDays] > maxHeat) {
+          maxHeat = heatmapMatrix[blockIndex][diffDays];
+        }
+      }
+    }
+  });
+
+  // Identify the exact highest volume block for the pattern detector
+  heatmapMatrix.forEach((row, bIdx) => {
+    row.forEach((count, dIdx) => {
+      if (count === maxHeat && count > 0) {
+        highestVolumeBlock = { day: dayLabels[dIdx], time: timeBlocks[bIdx].label, count };
+      }
+    });
+  });
+
+  // Map absolute volume numbers to semantic Tailwind CSS heat colors
+  const getHeatmapColor = (count: number) => {
+    if (count === 0) return "bg-slate-900/60 border-slate-700/40 text-transparent";
+    const percent = count / maxHeat;
+    if (percent === 1) return "bg-red-500/70 border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.4)] text-white font-bold animate-pulse";
+    if (percent > 0.6) return "bg-amber-500/30 border-amber-500/40 text-transparent";
+    if (percent > 0.3) return "bg-blue-500/20 border-blue-500/30 text-transparent";
+    return "bg-emerald-500/20 border-emerald-500/30 text-transparent";
+  };
+  // --- END CHUNK 4 ---
+
+  // --- CHUNK 5: VENDOR SCORECARDS ---
+  const vendors = await prisma.vendor.findMany();
+
+  const vendorScorecards = vendors.map(vendor => {
+    // 1. Filter the 7-day tickets for this specific vendor
+    const vendorTickets = currentPeriodTickets.filter((t: any) => t.vendorId === vendor.id);
+    
+    // 2. Calculate Avg MTTR
+    const avgMttr = calculateAverageMTTR(vendorTickets);
+    
+    // 3. Calculate SLA Adherence
+    const vBreached = vendorTickets.filter((t: any) => {
+      if (!t.slaBreachAt) return false;
+      const breachTime = new Date(t.slaBreachAt).getTime();
+      if (t.resolvedAt) return new Date(t.resolvedAt).getTime() > breachTime;
+      return now.getTime() > breachTime;
+    });
+
+    const vTotal = vendorTickets.length;
+    let adherencePercent = "100.0";
+    if (vTotal > 0) {
+      adherencePercent = (100 - (vBreached.length / vTotal) * 100).toFixed(1);
+    }
+
+    // Determine colors based on performance
+    const isMttrCritical = avgMttr > 60;
+    const isAdherenceCritical = parseFloat(adherencePercent) < 95.0;
+
+    return {
+      id: vendor.id,
+      name: vendor.name,
+      slug: vendor.slug,
+      avgMttr,
+      adherencePercent,
+      isMttrCritical,
+      isAdherenceCritical
+    };
+  });
+  // --- END CHUNK 5 ---
+
   return (
     <div className="flex flex-col w-full font-mono">
       {/* Top Header & Breadcrumb Navigation Bar */}
@@ -87,9 +313,8 @@ export default function PerformanceAnalyticsPage() {
           {/* 1. Internal Efficiency KPI Highlights */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {/* KPI 1: MTTR 7-Day Average */}
-            <Link
-              href="/incidents/archive"
-              className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 shadow-lg group hover:border-blue-500/50 transition-all cursor-pointer"
+            <div
+              className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 shadow-lg group hover:border-blue-500/50 transition-all"
               style={{
                 boxShadow:
                   "0 8px 24px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.08)",
@@ -99,32 +324,19 @@ export default function PerformanceAnalyticsPage() {
                 <span className="text-slate-400 text-[11px] font-semibold tracking-wider">
                   AVG MTTR (7-DAY)
                 </span>
-                <svg
-                  className="w-4 h-4 text-slate-500 group-hover:text-blue-400 transition-colors"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="2"
-                    d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-                  />
-                </svg>
               </div>
               <div className="flex items-end gap-2">
-                <span className="text-3xl font-bold text-emerald-400 tracking-tight">
-                  42<span className="text-lg text-slate-400">m</span>
+                <span className={`text-3xl font-bold ${mttrTrendIsFaster ? 'text-emerald-400' : 'text-red-400'} tracking-tight`}>
+                  {currentMTTR}<span className="text-lg text-slate-400">m</span>
                 </span>
-                <span className="text-emerald-400 text-xs font-bold mb-1">
-                  ↓ 14% faster
+                <span className={`${mttrTrendIsFaster ? 'text-emerald-400' : 'text-red-400'} text-xs font-bold mb-1`}>
+                  {mttrTrendText}
                 </span>
               </div>
               <p className="text-[10px] text-slate-500 mt-2">
                 Target: &lt; 60m statutory window
               </p>
-            </Link>
+            </div>
 
             {/* KPI 2: First-Contact Resolution */}
             <div
@@ -162,11 +374,11 @@ export default function PerformanceAnalyticsPage() {
                 SLA BREACH RATE
               </span>
               <div className="flex items-end gap-2">
-                <span className="text-3xl font-bold text-amber-400 tracking-tight">
-                  1.8%
+                <span className={`text-3xl font-bold ${isBreachCritical ? 'text-red-500 animate-pulse' : 'text-amber-400'} tracking-tight`}>
+                  {breachRatePercent}%
                 </span>
-                <span className="text-amber-400 text-xs font-bold mb-1">
-                  2 tickets Q3
+                <span className={`${isBreachCritical ? 'text-red-500' : 'text-amber-400'} text-xs font-bold mb-1`}>
+                  {breachCount} tickets 7-Day
                 </span>
               </div>
               <p className="text-[10px] text-slate-500 mt-2">
@@ -212,10 +424,10 @@ export default function PerformanceAnalyticsPage() {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-bold text-white">
-                    Mean Time To Resolution (12-Week Trend)
+                    Mean Time To Resolution (7-Day Daily Trend)
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Weekly average resolution time in minutes
+                    Daily average resolution time in minutes
                   </p>
                 </div>
                 <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
@@ -223,76 +435,8 @@ export default function PerformanceAnalyticsPage() {
                 </span>
               </div>
 
-              {/* Line Chart Visual Container */}
-              <div className="flex-1 relative h-40 w-full mt-auto bg-slate-900/60 rounded-xl overflow-hidden border border-slate-700/50 p-2">
-                <svg
-                  viewBox="0 0 100 40"
-                  preserveAspectRatio="none"
-                  className="w-full h-full opacity-85"
-                >
-                  {/* Grid Lines */}
-                  <line
-                    x1="0"
-                    y1="10"
-                    x2="100"
-                    y2="10"
-                    stroke="#334155"
-                    strokeDasharray="2"
-                    strokeWidth="0.5"
-                  />
-                  <line
-                    x1="0"
-                    y1="20"
-                    x2="100"
-                    y2="20"
-                    stroke="#334155"
-                    strokeDasharray="2"
-                    strokeWidth="0.5"
-                  />
-                  <line
-                    x1="0"
-                    y1="30"
-                    x2="100"
-                    y2="30"
-                    stroke="#334155"
-                    strokeDasharray="2"
-                    strokeWidth="0.5"
-                  />
-
-                  {/* MTTR Trend Line (Descending from 85m to 42m) */}
-                  <path
-                    d="M0,8 L9,12 L18,10 L27,18 L36,15 L45,22 L54,20 L63,28 L72,25 L81,31 L90,29 L100,34"
-                    fill="none"
-                    stroke="#10b981"
-                    strokeWidth="2"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M0,40 L0,8 L9,12 L18,10 L27,18 L36,15 L45,22 L54,20 L63,28 L72,25 L81,31 L90,29 L100,34 L100,40 Z"
-                    fill="url(#gradientGreen)"
-                    stroke="none"
-                  />
-                  <defs>
-                    <linearGradient
-                      id="gradientGreen"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.3" />
-                      <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-                </svg>
-              </div>
-
-              <div className="flex justify-between text-[10px] text-slate-500 mt-3 pt-3 border-t border-slate-700/60">
-                <span>W1 (85m)</span>
-                <span>W4 (68m)</span>
-                <span>W8 (52m)</span>
-                <span>W12 (42m)</span>
-              </div>
+              {/* Recharts Component */}
+              <MttrChart data={chartData} />
             </div>
 
             {/* Chart Widget 2: Incident Temporal Heatmap */}
@@ -325,125 +469,61 @@ export default function PerformanceAnalyticsPage() {
                 {/* Header Days */}
                 <div className="grid grid-cols-8 gap-1 text-[10px] text-slate-400 font-semibold text-center pb-1 border-b border-slate-700/60">
                   <span className="text-left">TIME</span>
-                  <span>MON</span>
-                  <span>TUE</span>
-                  <span>WED</span>
-                  <span>THU</span>
-                  <span className="text-red-400 font-bold">FRI</span>
-                  <span>SAT</span>
-                  <span>SUN</span>
+                  {dayLabels.map((day, i) => (
+                    <span key={i} className={highestVolumeBlock.day === day ? "text-red-400 font-bold" : ""}>
+                      {day}
+                    </span>
+                  ))}
                 </div>
 
-                {/* Morning Slot */}
-                <div className="grid grid-cols-8 gap-1 items-center text-[10px]">
-                  <span className="text-slate-500 text-[9px]">06-12</span>
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-blue-500/20 border border-blue-500/30"
-                    title="Moderate Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-amber-500/30 border border-amber-500/40"
-                    title="High Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                </div>
-
-                {/* Afternoon Slot (Highlighting Friday Spike) */}
-                <div className="grid grid-cols-8 gap-1 items-center text-[10px]">
-                  <span className="text-slate-500 text-[9px]">12-18</span>
-                  <div
-                    className="h-6 rounded bg-blue-500/20 border border-blue-500/30"
-                    title="Moderate Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-blue-500/20 border border-blue-500/30"
-                    title="Moderate Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-amber-500/30 border border-amber-500/40"
-                    title="High Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-amber-500/30 border border-amber-500/40"
-                    title="High Volume"
-                  />
-                  {/* High Intensity Friday Spike */}
-                  <Link
-                    href="/incidents/archive"
-                    className="h-6 rounded bg-red-500/70 border border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.4)] cursor-pointer hover:scale-105 transition-transform flex items-center justify-center font-bold text-[9px] text-white"
-                    title="CRITICAL SPIKE: M-Pesa B2C Payday Delays"
-                  >
-                    SPIKE
-                  </Link>
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                </div>
-
-                {/* Evening Slot */}
-                <div className="grid grid-cols-8 gap-1 items-center text-[10px]">
-                  <span className="text-slate-500 text-[9px]">18-24</span>
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-emerald-500/20 border border-emerald-500/30"
-                    title="Low Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-blue-500/20 border border-blue-500/30"
-                    title="Moderate Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-amber-500/30 border border-amber-500/40"
-                    title="High Volume"
-                  />
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                  <div
-                    className="h-6 rounded bg-slate-900/60 border border-slate-700/40"
-                    title="Quiet"
-                  />
-                </div>
+                {/* Time Slots */}
+                {timeBlocks.map((block, bIdx) => (
+                  <div key={bIdx} className="grid grid-cols-8 gap-1 items-center text-[10px]">
+                    <span className="text-slate-500 text-[9px]">{block.label}</span>
+                    {heatmapMatrix[bIdx].map((count, dIdx) => {
+                      const colorClass = getHeatmapColor(count);
+                      const isSpike = count === maxHeat && count > 0;
+                      
+                      if (isSpike) {
+                        return (
+                          <Link
+                            key={dIdx}
+                            href="/incidents/archive?overrideStatus=true"
+                            className={`h-6 rounded border flex items-center justify-center text-[9px] hover:scale-105 transition-transform ${colorClass} animate-pulse`}
+                            title={`CRITICAL SPIKE: ${count} tickets`}
+                          >
+                            SPIKE
+                          </Link>
+                        );
+                      }
+                      return (
+                        <div
+                          key={dIdx}
+                          className={`h-6 rounded border ${colorClass}`}
+                          title={`${count} tickets`}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
 
               <div className="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between text-[10px] text-slate-400">
-                <span className="text-red-400 font-semibold">
-                  ★ Pattern Detected: M-Pesa delays spike Friday 14:00 - 17:00
-                  EAT
-                </span>
-                <span className="text-slate-500">Payday B2C Load</span>
+                {highestVolumeBlock.count > 0 ? (
+                  <>
+                    <span className="text-red-400 font-semibold">
+                      ★ Pattern Detected: Volume spike on {highestVolumeBlock.day} between {highestVolumeBlock.time} ({highestVolumeBlock.count} tickets)
+                    </span>
+                    <span className="text-slate-500">System Alert</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-emerald-400 font-semibold">
+                      ✓ No anomalies detected
+                    </span>
+                    <span className="text-slate-500">System Normal</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -475,141 +555,37 @@ export default function PerformanceAnalyticsPage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {/* Scorecard 1: Safaricom */}
-              <div className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-white">
-                      Safaricom M-Pesa
-                    </span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      GRADE A
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 text-[11px] mt-3">
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Avg MTTR:</span>
-                      <strong className="text-slate-200">18 Minutes</strong>
+              {vendorScorecards.map((vendor) => (
+                <div key={vendor.id} className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-white">
+                        {vendor.name}
+                      </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">SLA Adherence:</span>
-                      <strong className="text-emerald-400">99.4%</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Q3 Ticket Count:</span>
-                      <strong className="text-slate-200">42 Incidents</strong>
+                    <div className="space-y-1.5 text-[11px] mt-3">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Avg MTTR:</span>
+                        <strong className={vendor.isMttrCritical ? "text-amber-400" : "text-slate-200"}>
+                          {vendor.avgMttr} Minutes
+                        </strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">SLA Adherence:</span>
+                        <strong className={vendor.isAdherenceCritical ? "text-amber-400" : "text-emerald-400"}>
+                          {vendor.adherencePercent}%
+                        </strong>
+                      </div>
                     </div>
                   </div>
+                  <Link
+                    href={`/vendor-slas/telemetry?vendor=${vendor.slug}`}
+                    className="mt-4 pt-2 border-t border-slate-800 text-[10px] text-blue-400 hover:underline block text-right font-semibold"
+                  >
+                    Inspect Telemetry ➔
+                  </Link>
                 </div>
-                <Link
-                  href="/vendor-slas/telemetry"
-                  className="mt-4 pt-2 border-t border-slate-800 text-[10px] text-blue-400 hover:underline block text-right font-semibold"
-                >
-                  Inspect Telemetry ➔
-                </Link>
-              </div>
-
-              {/* Scorecard 2: Fintech CBS */}
-              <div className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-white">
-                      Fintech CBS Core
-                    </span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      GRADE A+
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 text-[11px] mt-3">
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Avg MTTR:</span>
-                      <strong className="text-slate-200">24 Minutes</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">SLA Adherence:</span>
-                      <strong className="text-emerald-400">100.0%</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Q3 Ticket Count:</span>
-                      <strong className="text-slate-200">12 Incidents</strong>
-                    </div>
-                  </div>
-                </div>
-                <Link
-                  href="/vendor-slas/telemetry"
-                  className="mt-4 pt-2 border-t border-slate-800 text-[10px] text-blue-400 hover:underline block text-right font-semibold"
-                >
-                  Inspect Telemetry ➔
-                </Link>
-              </div>
-
-              {/* Scorecard 3: USSD Gateway */}
-              <div className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-white">
-                      USSD Gateway
-                    </span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      GRADE B-
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 text-[11px] mt-3">
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Avg MTTR:</span>
-                      <strong className="text-amber-400">70 Minutes</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">SLA Adherence:</span>
-                      <strong className="text-amber-400">92.1%</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Q3 Ticket Count:</span>
-                      <strong className="text-slate-200">88 Incidents</strong>
-                    </div>
-                  </div>
-                </div>
-                <Link
-                  href="/vendor-slas/telemetry"
-                  className="mt-4 pt-2 border-t border-slate-800 text-[10px] text-blue-400 hover:underline block text-right font-semibold"
-                >
-                  Inspect Telemetry ➔
-                </Link>
-              </div>
-
-              {/* Scorecard 4: Central Switch */}
-              <div className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-white">
-                      Central Switch
-                    </span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                      GRADE A
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 text-[11px] mt-3">
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Avg MTTR:</span>
-                      <strong className="text-slate-200">32 Minutes</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">SLA Adherence:</span>
-                      <strong className="text-emerald-400">98.8%</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Q3 Ticket Count:</span>
-                      <strong className="text-slate-200">19 Incidents</strong>
-                    </div>
-                  </div>
-                </div>
-                <Link
-                  href="/vendor-slas/telemetry"
-                  className="mt-4 pt-2 border-t border-slate-800 text-[10px] text-blue-400 hover:underline block text-right font-semibold"
-                >
-                  Inspect Telemetry ➔
-                </Link>
-              </div>
+              ))}
             </div>
           </div>
         </div>
