@@ -1,11 +1,24 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { SlaTimer } from "@/components/SlaTimer";
+import { UptimeDropdown } from "@/components/UptimeDropdown";
+import AutoRefresh from "@/components/AutoRefresh";
+import os from "os";
 
-export default async function DashboardPage() {
-  // 1. Fetch all OPEN tickets from the database
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ window?: string }> }) {
+  const t0 = performance.now();
+
+  const resolvedSearchParams = await searchParams;
+  const windowParam = resolvedSearchParams.window || '30d';
+  let days = 30;
+  if (windowParam === '24h') days = 1;
+  else if (windowParam === '14d') days = 14;
+  
+  const thresholdDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+  // 1. Fetch all unresolved tickets from the database
   const activeTickets = await prisma.ticket.findMany({
-    where: { status: "OPEN" },
+    where: { status: { notIn: ["RESOLVED", "CLOSED"] } },
     include: { vendor: true },
     orderBy: { createdAt: "desc" },
   });
@@ -21,18 +34,39 @@ export default async function DashboardPage() {
     include: {
       slaContract: true,
       telemetryLogs: {
+        where: { timestamp: { gte: thresholdDate } },
         orderBy: { timestamp: "desc" },
-        take: 1,
       },
     },
   });
 
-  const safaricom = vendors.find(v => v.name.toLowerCase().includes("safaricom"));
-  const cbs = vendors.find(v => v.name.toLowerCase().includes("cbs") || v.name.toLowerCase().includes("fintech"));
-  const ussd = vendors.find(v => v.name.toLowerCase().includes("ussd"));
+  const processedVendors = vendors.map(v => {
+    const totalPings = v.telemetryLogs.length;
+    const successfulPings = v.telemetryLogs.filter(log => !log.isDegraded).length;
+    const trueUptime = totalPings > 0 
+      ? ((successfulPings / totalPings) * 100).toFixed(2)
+      : "100.00";
+    return {
+      ...v,
+      trueUptime,
+      latestPing: v.telemetryLogs[0]
+    };
+  });
 
-  const safaricomLatency = safaricom?.telemetryLogs[0]?.latencyMs || 12;
-  const cbsUptime = cbs?.slaContract?.uptimeTarget || 99.98;
+  const safaricom = processedVendors.find(v => v.slug === "safaricom-mpesa");
+  const cbs = processedVendors.find(v => v.slug === "fintech-cbs");
+  const ussd = processedVendors.find(v => v.slug === "ussd-gateway");
+
+  const safaricomLatency = safaricom?.latestPing?.latencyMs || "N/A";
+  const safaricomStatus = safaricom?.latestPing ? (safaricom.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (safaricom?.status || "UNKNOWN");
+  
+  const cbsLatency = cbs?.latestPing?.latencyMs || "N/A";
+  const cbsStatus = cbs?.latestPing ? (cbs.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (cbs?.status || "UNKNOWN");
+  const cbsUptime = cbs?.trueUptime || "100.00";
+  
+  const ussdLatency = ussd?.latestPing?.latencyMs || "N/A";
+  const ussdStatus = ussd?.latestPing ? (ussd.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (ussd?.status || "UNKNOWN");
+  const ussdUptime = ussd?.trueUptime || "100.00";
 
   const activeCount = activeTickets.length;
   const criticalCount = activeTickets.filter(t => t.severity === "CRITICAL").length;
@@ -43,13 +77,16 @@ export default async function DashboardPage() {
     ? (((allTickets.length - breachedCount) / allTickets.length) * 100).toFixed(1) 
     : "100.0";
 
-  return (
-    <div className="w-full bg-slate-900/40 backdrop-blur-xl border border-slate-700/40 rounded-3xl p-6 shadow-2xl relative overflow-hidden flex flex-col justify-between">
-      {/* Ambient Glowing Blur Orb for Glass Refraction */}
-      <div className="absolute w-96 h-96 bg-blue-600/10 blur-[100px] pointer-events-none rounded-full top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
+  const t1 = performance.now();
+  const dbLatency = (t1 - t0).toFixed(0);
+  const hostname = os.hostname();
 
+  return (
+    <div className="w-full flex flex-col justify-between h-full font-mono">
+      <AutoRefresh intervalMs={10000} />
       <div className="relative z-10 w-full">
-        <div className="flex items-center justify-end mb-4">
+        <div className="flex items-center justify-end gap-3 mb-4">
+          <UptimeDropdown />
           <Link
             href="/profile"
             className="bg-slate-900/80 hover:bg-slate-800 text-blue-400 hover:text-blue-300 border border-blue-500/30 text-xs font-semibold px-3.5 py-2 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shadow-sm hover:border-blue-400/60"
@@ -72,7 +109,7 @@ export default async function DashboardPage() {
         </div>
 
         {/* Top Row: KPI Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-5 mb-6">
           {/* Card 1: M-PESA GATEWAY */}
           <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
             <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
@@ -91,21 +128,21 @@ export default async function DashboardPage() {
                 />
               </svg>
             </div>
-            <div className={`${safaricom?.status === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
-              {safaricom?.status || "UNKNOWN"}
+            <div className={`${safaricomStatus === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
+              {safaricomStatus}
             </div>
-            <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
-              <span className={`w-2 h-2 rounded-full ${safaricom?.status === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}`} />
-              <span>● {safaricomLatency}ms Latency</span>
+            <div className="flex items-center gap-1.5 text-slate-400 text-[11px] mt-1 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full ${safaricomStatus === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse flex-shrink-0'}`} />
+              <span className="truncate">● {safaricomLatency}ms Latency • {safaricom?.trueUptime || "100.00"}% Uptime</span>
             </div>
           </div>
 
           {/* Card 2: CORE BANKING (CBS) */}
           <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
-            <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
-              <span>CORE BANKING (CBS)</span>
+            <div className="flex items-center justify-between text-slate-400 text-[10px] tracking-wider uppercase font-medium">
+              <span className="truncate">CORE BANKING (CBS)</span>
               <svg
-                className="w-4 h-4 text-emerald-400/80"
+                className="w-4 h-4 text-emerald-400/80 flex-shrink-0 ml-1"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -118,12 +155,39 @@ export default async function DashboardPage() {
                 />
               </svg>
             </div>
-            <div className="text-emerald-300 font-bold text-lg tracking-tight mt-2">
-              {cbsUptime}% UPTIME
+            <div className={`${cbsStatus === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
+              {cbsStatus}
             </div>
-            <div className="flex items-center gap-1.5 text-slate-400 text-xs mt-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span>● 0 Sync Errors</span>
+            <div className="flex items-center gap-1.5 text-slate-400 text-[11px] mt-1 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full ${cbsStatus === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse flex-shrink-0'}`} />
+              <span className="truncate">● {cbsLatency}ms Latency • {cbsUptime}% Uptime</span>
+            </div>
+          </div>
+
+          {/* Card 3: USSD GATEWAY */}
+          <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
+            <div className="flex items-center justify-between text-slate-400 text-[10px] tracking-wider uppercase font-medium">
+              <span className="truncate">USSD GATEWAY</span>
+              <svg
+                className="w-4 h-4 text-emerald-400/80 flex-shrink-0 ml-1"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                />
+              </svg>
+            </div>
+            <div className={`${ussdStatus === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
+              {ussdStatus}
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-400 text-[11px] mt-1 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full ${ussdStatus === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse flex-shrink-0'}`} />
+              <span className="truncate">● {ussdLatency}ms Latency • {ussdUptime}% Uptime</span>
             </div>
           </div>
 
@@ -302,7 +366,7 @@ export default async function DashboardPage() {
               </div>
 
               <div className="flex flex-col gap-4 my-2">
-                {vendors.map(vendor => (
+                {processedVendors.map(vendor => (
                   <div key={vendor.id}>
                     <div className="flex items-center justify-between text-xs mb-1.5">
                       <div className="flex items-center gap-2">
@@ -315,13 +379,13 @@ export default async function DashboardPage() {
                         </span>
                       </div>
                       <span className={`${vendor.status === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-300'} font-medium text-xs`}>
-                        {vendor.slaContract?.uptimeTarget || 99.9}% Uptime
+                        {vendor.trueUptime}% Uptime
                       </span>
                     </div>
                     <div className="h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
                       <div
-                        className={`${vendor.status === 'OPERATIONAL' ? 'bg-emerald-400' : 'bg-red-500'} h-full rounded-full`}
-                        style={{ width: `${vendor.slaContract?.uptimeTarget || 99.9}%` }}
+                        className={`${vendor.status === 'OPERATIONAL' ? 'bg-emerald-400' : 'bg-red-500'} h-full rounded-full transition-all duration-500`}
+                        style={{ width: `${vendor.trueUptime}%` }}
                       />
                     </div>
                   </div>
@@ -342,13 +406,13 @@ export default async function DashboardPage() {
       {/* Diagnostic Telemetry Strip */}
       <div className="relative z-10 pt-6 mt-6 border-t border-slate-700/40 flex flex-wrap items-center justify-between text-[11px] font-medium text-slate-400 uppercase tracking-wider gap-3">
         <div className="flex items-center gap-6">
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2" title="Time taken to fetch and compute database metrics">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            LATENCY: 14MS
+            DB LATENCY: {dbLatency}MS
           </span>
           <span className="flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
-            NODE: US-EAST-A (REDUNDANT)
+            NODE: {hostname.toUpperCase()} (REDUNDANT)
           </span>
         </div>
         <div className="flex items-center gap-4">

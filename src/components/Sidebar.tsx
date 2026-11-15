@@ -10,7 +10,11 @@ export default function Sidebar() {
   
   const userRole = (session?.user as any)?.role || "MEMBER";
   const userName = session?.user?.name || "Guest User";
-  const userInitials = userName.substring(0, 2).toUpperCase();
+  
+  const nameParts = userName.trim().split(/\s+/);
+  const userInitials = nameParts.length > 1 
+    ? (nameParts[0][0] + nameParts[1][0]).toUpperCase()
+    : userName.substring(0, 2).toUpperCase();
 
   const navItems = [
     {
@@ -52,6 +56,20 @@ export default function Sidebar() {
       ),
     },
     {
+      name: "Members",
+      href: "/members",
+      icon: (
+        <svg
+          className="w-4 h-4 flex-shrink-0"
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+        </svg>
+      ),
+    },
+    {
       name: "Vendor SLAs",
       href: "/vendor-slas",
       icon: (
@@ -89,7 +107,7 @@ export default function Sidebar() {
         </svg>
       ),
     },
-    {
+      {
         name: "Performance Analytics",
         href: "/analytics",
         icon: (
@@ -107,11 +125,25 @@ export default function Sidebar() {
             />
           </svg>
         ),
+      },
+      {
+        name: "Developers",
+        href: "/developers",
+        icon: (
+          <svg
+            className="w-4 h-4 flex-shrink-0"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+          </svg>
+        ),
       }
   ];
 
   return (
-    <aside className="fixed left-4 top-4 bottom-4 w-64 rounded-3xl z-30 flex flex-col justify-between p-5 bg-white/60 backdrop-blur-xl border border-white shadow-[0_8px_30px_rgb(0,0,0,0.06)]">
+    <aside className="hidden lg:flex sticky top-4 h-[calc(100vh-2rem)] w-64 shrink-0 rounded-3xl z-40 flex-col justify-between p-5 bg-white/[0.45] backdrop-blur-3xl border border-white/50 shadow-[0_8px_30px_rgb(0,0,0,0.06)] ml-4 my-4 transition-all">
       <div>
         {/* Brand & Version Header */}
         <div className="flex items-center gap-3 px-2 py-1">

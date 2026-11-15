@@ -75,11 +75,15 @@ model WebhookLog {
 // 5. Support Tickets
 model Ticket {
   id          String         @id @default(uuid())
-  vendorId    String
+  vendorId    String?
+  memberId    String?
+  source      TicketSource   @default(SYSTEM)
+  category    String?
   severity    TicketSeverity
   summary     String
   description String
   status      TicketStatus   @default(OPEN)
+  metadata    Json?
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
 
@@ -100,9 +104,10 @@ model Ticket {
   escalationRequested Boolean @default(false)
   // -------------------------------------------
 
-  vendor      Vendor         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  vendor      Vendor?        @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  member      User?          @relation("memberTickets", fields: [memberId], references: [id], onDelete: SetNull)
   // --- NEW FOREIGN KEY RELATION ---
-  assignee    User?          @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+  assignee    User?          @relation("assignedTickets", fields: [assigneeId], references: [id], onDelete: SetNull)
 
   // --- AUDIT TRAIL RELATION ---
   activities  TicketActivity[]
@@ -112,7 +117,14 @@ model Ticket {
 enum TicketSeverity {
   LOW
   MEDIUM
+  HIGH
   CRITICAL
+}
+
+enum TicketSource {
+  SYSTEM
+  VENDOR
+  MEMBER_APP
 }
 
 enum TicketStatus {
@@ -128,11 +140,24 @@ model User {
   email     String   @unique
   password  String   // Hashed password for NextAuth
   name      String
+  phoneNumber String?  @unique
   role      Role     @default(MEMBER)
   employeeId String? @unique // Nullable: Only IT staff get this
   
   // One-to-Many Relation: A user can be assigned multiple tickets
-  tickets   Ticket[] 
+  assignedTickets   Ticket[] @relation("assignedTickets")
+  memberTickets     Ticket[] @relation("memberTickets")
+
+  // --- MEMBER FINANCIALS (CHUNK 1) ---
+  memberWallet  MemberWallet?
+  loanAccounts  LoanAccount[]
+  
+  // --- TRANSACTIONS (CHUNK 2) ---
+  transactions  Transaction[]
+
+  // --- LOANS & GUARANTORS (CHUNK 3) ---
+  loanApplications LoanApplication[]
+  guarantorRequests GuarantorRequest[]
 
   // --- AUDIT TRAIL RELATION ---
   activities TicketActivity[]
@@ -175,6 +200,7 @@ model TicketActivity {
 
   type      ActivityType
   content   String       @db.Text
+  isPublic  Boolean      @default(false)
 
   createdAt DateTime     @default(now())
 
@@ -248,4 +274,171 @@ model FinancialMetric {
   metricType     String   // e.g., "LIQUIDITY_RATIO"
   value          Float    // e.g., 14.5
   isBelowTarget  Boolean  @default(false)
+}
+
+// ----------------------------------------------------
+// CHUNK 1: MEMBER FINANCIAL MODELS
+// ----------------------------------------------------
+
+model MemberWallet {
+  id                  String   @id @default(uuid())
+  userId              String   @unique
+  depositsBalance     Float    @default(0.0) // Non-Withdrawable Deposits (Savings)
+  shareCapitalBalance Float    @default(1000.0) // Non-refundable equity
+  withdrawableBalance Float    @default(5000.0) // FOSA Liquidity Account (seed with dummy 5000 for testing)
+
+  dividendPreference  DividendPreference @default(REINVEST_SHARES)
+
+  updatedAt           DateTime @updatedAt
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model LoanAccount {
+  id                    String   @id @default(uuid())
+  userId                String
+  principalAmount       Float
+  outstandingBalance    Float
+  nextInstallmentDate   DateTime?
+  nextInstallmentAmount Float?
+  status                LoanStatus @default(ACTIVE)
+
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum LoanStatus {
+  ACTIVE
+  CLEARED
+  DEFAULTED
+}
+
+// ----------------------------------------------------
+// CHUNK 2: TRANSACTION LEDGER
+// ----------------------------------------------------
+
+model Transaction {
+  id                 String            @id @default(uuid())
+  userId             String
+  amount             Float
+  type               TransactionType
+  status             TransactionStatus @default(PENDING)
+  mpesaReceiptNumber String?           @unique
+  timestamp          DateTime          @default(now())
+  
+  // Optional linkage if this transaction is for a specific loan
+  loanAccountId      String?
+
+  // Metadata for advanced transaction routing (e.g. KPLC Tokens, Phone Numbers)
+  metadata           Json?
+  
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum TransactionType {
+  DEPOSIT
+  WITHDRAWAL
+  LOAN_REPAYMENT
+  UTILITY_PAYMENT
+  AIRTIME_PURCHASE
+  P2P_TRANSFER_OUT
+  P2P_TRANSFER_IN
+  INTERNAL_TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+// ----------------------------------------------------
+// CHUNK 3: LOAN ENGINE & GUARANTORS
+// ----------------------------------------------------
+
+model LoanApplication {
+  id               String                 @id @default(uuid())
+  userId           String
+  requestedAmount  Float
+  purpose          String
+  durationMonths   Int
+  status           LoanApplicationStatus  @default(PENDING)
+  
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  user             User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guarantors       GuarantorRequest[]
+}
+
+model GuarantorRequest {
+  id                String            @id @default(uuid())
+  loanApplicationId String
+  guarantorId       String
+  guaranteedAmount  Float
+  status            GuarantorStatus   @default(PENDING)
+
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  loanApplication   LoanApplication   @relation(fields: [loanApplicationId], references: [id], onDelete: Cascade)
+  guarantor         User              @relation(fields: [guarantorId], references: [id], onDelete: Cascade)
+}
+
+enum LoanApplicationStatus {
+  PENDING
+  REVIEWING
+  APPROVED
+  REJECTED
+}
+
+enum GuarantorStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ----------------------------------------------------
+// CHUNK 3: DIVIDENDS & REINVESTMENT ENGINE
+// ----------------------------------------------------
+
+model DividendHistory {
+  id                  String   @id @default(uuid())
+  financialYear       Int      @unique
+  shareCapitalRate    Float
+  depositInterestRate Float
+  declaredAt          DateTime @default(now())
+}
+
+enum DividendPreference {
+  REINVEST_SHARES
+  PAYOUT_MPESA
+  DEPOSIT_SAVINGS
+}
+
+// ----------------------------------------------------
+// CHUNK 7: GLOBAL IT COMMAND CENTER (SINGLETON)
+// ----------------------------------------------------
+
+model SystemConfiguration {
+  id                      String   @id @default("global_sacco_config")
+  
+  // 1. Global Alert Overrides
+  forceCriticalSms        Boolean  @default(true)
+  forceCriticalEmail      Boolean  @default(true)
+  forceHighEmail          Boolean  @default(false)
+  
+  // 2. Traffic & Governance
+  apiRateLimitPerMinute   Int      @default(100)
+  maintenanceMode         Boolean  @default(false)
+  
+  // 3. Vendor Integrations (Encrypted in transit)
+  africasTalkingUsername  String?
+  africasTalkingApiKey    String?
+  sendGridApiKey          String?
+  
+  updatedAt               DateTime @updatedAt
+  updatedBy               String   // Tracks which Admin made the last change
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { PDFDocument, rgb, StandardFonts, degrees } from "pdf-lib";
 
 export async function POST(req: NextRequest) {
   try {
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
       size: 60,
       font: fontBold,
       color: rgb(0.9, 0.9, 0.9),
-      rotate: { type: 'degrees', angle: 45 },
+      rotate: degrees(45),
     });
 
     // --- SECTION 1: EXECUTIVE SUMMARY ---
@@ -192,7 +192,7 @@ export async function POST(req: NextRequest) {
     // Convert PDF to Uint8Array to stream to client
     const pdfBytes = await pdfDoc.save();
 
-    return new NextResponse(pdfBytes, {
+    return new NextResponse(pdfBytes as unknown as BodyInit, {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",

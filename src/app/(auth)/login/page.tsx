@@ -1,16 +1,37 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { signIn } from "next-auth/react";
+import { signIn, getSession } from "next-auth/react";
+import { toast, Toaster } from "react-hot-toast";
 
-export default function LoginPage() {
+function LoginContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    const errorParam = searchParams.get("error");
+    if (errorParam) {
+      // 1. Translate the middleware error into a beautiful UI message
+      if (errorParam === "unauthorized_admin") {
+        setError("Access Denied: You do not have Admin clearance to view that portal.");
+      } else if (errorParam === "unauthorized_dev") {
+        setError("Access Denied: You must be a Developer to enter that portal.");
+      } else {
+        setError("Authentication failed. Please try again.");
+      }
+      
+      // 2. PROPERLY strip the error from the Next.js router state!
+      // window.history.replaceState is a hack that leaves Next.js router out-of-sync,
+      // causing the nextAuth signIn() method to STILL read the error and block login.
+      router.replace("/login");
+    }
+  }, [searchParams, router]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,20 +39,61 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      const res = await signIn("credentials", {
-        redirect: false, // We handle redirection manually to catch errors
-        email,
-        password,
+      // 1. Fetch the user's role to determine which NextAuth instance to hit
+      const roleRes = await fetch("/api/public/get-role", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
       });
 
-      if (res?.error) {
-        throw new Error(res.error); // NextAuth securely passes the error from our authorize() function
+      if (!roleRes.ok) {
+        throw new Error("Invalid email or password");
       }
 
-      // NextAuth automatically creates the encrypted session cookie!
-      // We push them to a routing middleware (which we will build in step 4)
-      router.push("/");
-      router.refresh(); // Force Next.js to re-read the newly minted session cookie
+      const { role } = await roleRes.json();
+
+      // 2. Determine the base path for this role's NextAuth instance
+      const basePath = 
+        role === "ADMIN" ? "/api/auth/admin" : 
+        role === "DEVELOPER" ? "/api/auth/dev" : 
+        "/api/auth/member";
+
+      // 3. Fetch CSRF token from that instance
+      const csrfRes = await fetch(`${basePath}/csrf`);
+      const { csrfToken } = await csrfRes.json();
+
+      // 4. Authenticate directly against that instance
+      const loginRes = await fetch(`${basePath}/callback/credentials`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          email,
+          password,
+          csrfToken,
+          json: "true",
+        }),
+      });
+
+      const data = await loginRes.json();
+
+      if (!loginRes.ok || data.error) {
+        throw new Error(data.error || "Authentication failed");
+      }
+
+      // 5. Navigate to the correct portal with a hard reload
+      // This is REQUIRED because we are bypassing NextAuth's signIn() method.
+      // If we use router.push(), the client-side SessionProvider won't know we logged in
+      // and will continue showing "Guest User" until a manual refresh.
+      if (role === "ADMIN") {
+        window.location.href = "/";
+      } else if (role === "DEVELOPER") {
+        window.location.href = "/developer/incidents";
+      } else if (role === "MEMBER") {
+        window.location.href = "/member";
+      } else {
+        window.location.href = "/";
+      }
+
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -41,6 +103,21 @@ export default function LoginPage() {
 
   return (
     <div className="bg-[#0d1321] text-[#dde2f6] min-h-screen flex flex-col items-center justify-center font-mono" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+      <Toaster 
+        position="top-center" 
+        toastOptions={{ 
+          style: { 
+            background: '#1e293b', 
+            color: '#f8fafc', 
+            border: '1px solid #334155',
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: '13px',
+            boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.3)',
+            borderRadius: '8px',
+            padding: '12px 16px',
+          } 
+        }} 
+      />
       <main className="w-full flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8 bg-[#0d1321]">
         <div className="flex flex-col w-full max-w-7xl mx-auto overflow-hidden rounded-xl shadow-2xl bg-[#080e1c]">
           <div className="flex flex-col lg:flex-row w-full">
@@ -189,10 +266,17 @@ export default function LoginPage() {
                 </div>
               </div>
             </div>
-
           </div>
         </div>
       </main>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#0d1321]" />}>
+      <LoginContent />
+    </Suspense>
   );
 }

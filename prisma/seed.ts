@@ -1,4 +1,5 @@
 import { PrismaClient, VendorStatus } from "@prisma/client";
+import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
 
@@ -70,11 +71,13 @@ async function main() {
     });
 
     // 4. Create Mock Users (Admin & Developer)
+    const masterPasswordHash = await bcrypt.hash("password123", 10);
+
     const adminUser = await prisma.user.create({
         data: {
-            name: "Alice Admin",
-            email: "alice@saccoconnect.co.ke",
-            password: "hashed_dummy_password", // To be updated when NextAuth is installed
+            name: "System Admin",
+            email: "admin@saccoconnect.co.ke",
+            password: masterPasswordHash,
             employeeId: "EMP-1001",
             role: "ADMIN",
         }
@@ -84,7 +87,7 @@ async function main() {
         data: {
             name: "Bob Developer",
             email: "bob@saccoconnect.co.ke",
-            password: "hashed_dummy_password", // To be updated when NextAuth is installed
+            password: masterPasswordHash,
             employeeId: "EMP-1002",
             role: "DEVELOPER",
         }

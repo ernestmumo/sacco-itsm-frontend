@@ -9,6 +9,9 @@ interface PageProps {
 
 import { prisma } from "@/lib/prisma";
 import { TicketNotFound } from "@/components/TicketNotFound";
+import AutoRefresh from "@/components/AutoRefresh";
+
+export const dynamic = 'force-dynamic';
 
 export default async function IncidentDetailPage({ params }: PageProps) {
   const { id } = await params;
@@ -40,10 +43,24 @@ export default async function IncidentDetailPage({ params }: PageProps) {
   if (!ticket) {
     return <TicketNotFound />;
   }
+
+  // Fetch escalated transactions if they exist
+  const metadata = ticket.metadata ? (typeof ticket.metadata === 'string' ? JSON.parse(ticket.metadata) : ticket.metadata) : null;
+  const escalatedTxnIds = (metadata as any)?.escalatedTransactionIds || [];
+  let escalatedTransactions: any[] = [];
+  if (escalatedTxnIds.length > 0) {
+    escalatedTransactions = await prisma.transaction.findMany({
+      where: { id: { in: escalatedTxnIds } },
+      orderBy: { timestamp: 'desc' }
+    });
+  }
   // ---------------------------------
 
   return (
     <div className="flex flex-col w-full font-mono">
+      {/* Invisible auto-refresh component keeps chat and status in real-time sync with Developer */}
+      <AutoRefresh intervalMs={2000} />
+      
       {/* Top Header & Breadcrumb Navigation Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
@@ -135,7 +152,7 @@ export default async function IncidentDetailPage({ params }: PageProps) {
               </h3>
               <p className="text-xs text-slate-400">
                 Vendor ID:{" "}
-                <span className="text-slate-200">{ticket.vendor.name}</span>
+                <span className="text-slate-200">{ticket.vendor?.name || 'N/A'}</span>
               </p>
             </div>
             <div className="flex items-center gap-6 text-xs">
@@ -197,7 +214,7 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                 Activity Timeline &amp; Escalation Notes
               </h4>
 
-              <div className="space-y-4 flex-1 text-xs overflow-y-auto max-h-[250px] pr-2">
+              <div className="space-y-4 flex-1 text-xs overflow-y-auto max-h-[250px] pr-2 scrollbar-thin scrollbar-thumb-slate-600 scrollbar-track-transparent">
                 {ticket.activities.length === 0 ? (
                   <div className="text-slate-500 italic mt-2">No activity recorded yet.</div>
                 ) : (
@@ -205,6 +222,7 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                     <div 
                       key={activity.id} 
                       className={`flex gap-3 border-l-2 pl-3 ${
+                        (activity as any).isPublic ? 'border-sky-500 bg-sky-900/20 py-1.5 -ml-1.5 rounded-r' :
                         activity.type === 'ASSIGNMENT' ? 'border-blue-500' :
                         activity.type === 'SYSTEM_ALERT' ? 'border-amber-500' :
                         activity.type === 'ESCALATION' ? 'border-purple-500' :
@@ -213,14 +231,16 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                     >
                       <div className="flex flex-col">
                         <span className={`font-semibold ${
+                          (activity as any).isPublic ? 'text-sky-300' :
                           activity.type === 'SYSTEM_ALERT' ? 'text-amber-300' : 
                           activity.type === 'ESCALATION' ? 'text-purple-400' : 
                           'text-slate-200'
                         }`}>
                           {activity.content}
                         </span>
-                        <span className="text-slate-400 text-[10px] mt-0.5">
+                        <span className={`text-[10px] mt-0.5 ${(activity as any).isPublic ? 'text-sky-500 font-bold' : 'text-slate-400'}`}>
                           {new Date(activity.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - {activity.user ? activity.user.name : "System Action"}
+                          {(activity as any).isPublic && " (Public Reply to Member)"}
                         </span>
                       </div>
                     </div>
@@ -232,6 +252,66 @@ export default async function IncidentDetailPage({ params }: PageProps) {
               <ActivityInput ticketId={ticket.id} />
             </div>
           </div>
+
+          {/* 3. Escalated Transaction Evidence Panel */}
+          {escalatedTransactions.length > 0 && (
+            <div
+              className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-5 shadow-lg mt-6"
+              style={{ boxShadow: "0 8px 24px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.08)" }}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h4 className="text-sm font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+                  <span>📋</span> Escalated Transaction Evidence
+                </h4>
+                <span className="text-[10px] bg-violet-500/20 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded font-bold">
+                  {escalatedTransactions.length} TARGET(S)
+                </span>
+              </div>
+              <div className="overflow-x-auto bg-slate-900/50 rounded-xl border border-slate-700/50">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-800/40 border-b border-slate-700/50 text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                    <tr>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3 text-right">Amount</th>
+                      <th className="px-4 py-3 text-center">Status</th>
+                      <th className="px-4 py-3">Ref/Receipt</th>
+                      <th className="px-4 py-3">Metadata</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/30">
+                    {escalatedTransactions.map((tx: any) => (
+                      <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
+                        <td className="px-4 py-3 text-slate-300">
+                          {new Date(tx.timestamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-200">{tx.type}</td>
+                        <td className="px-4 py-3 text-right font-bold text-white">
+                          KSh {tx.amount.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                             tx.status === 'COMPLETED' ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
+                             tx.status === 'FAILED' ? 'bg-red-500/10 border-red-500/20 text-red-400' :
+                             'bg-amber-500/10 border-amber-500/20 text-amber-400'
+                           }`}>
+                             {tx.status}
+                           </span>
+                        </td>
+                        <td className="px-4 py-3 text-slate-400 truncate max-w-[120px]">
+                          {tx.mpesaReceiptNumber || "-"}
+                        </td>
+                        <td className="px-4 py-3 text-slate-500 font-mono text-[9px] break-all max-w-[200px]">
+                          {tx.metadata ? (typeof tx.metadata === 'string' ? tx.metadata : JSON.stringify(tx.metadata)) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
         </div>
       </div>
     </div>

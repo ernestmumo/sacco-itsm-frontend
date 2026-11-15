@@ -3,7 +3,8 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 
-export const authOptions: NextAuthOptions = {
+// Helper function to create role-specific NextAuth instances
+const createAuthOptions = (targetRole: string, cookieName: string): NextAuthOptions => ({
   providers: [
     CredentialsProvider({
       name: "SACCO Secure Login",
@@ -16,7 +17,6 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Missing email or password");
         }
 
-        // 1. Fetch the user from PostgreSQL
         const user = await prisma.user.findUnique({
           where: { email: credentials.email }
         });
@@ -25,56 +25,75 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Invalid email or password");
         }
 
-        // 2. Cryptographic Password Verification
-        // Because we manually seeded dummy hashes like 'hashed_dummy_password',
-        // we'll add a temporary bypass for our seed users, but enforce bcrypt for new signups.
-        let isValidPassword = false;
-        
-        if (user.password.startsWith("hashed_dummy_password")) {
-           isValidPassword = true; 
-        } else {
-           isValidPassword = await bcrypt.compare(credentials.password, user.password);
-        }
+        const isValidPassword = await bcrypt.compare(credentials.password, user.password);
 
         if (!isValidPassword) {
           throw new Error("Invalid email or password");
         }
 
-        // 3. Return the sanitized user object (Never return the password!)
+        // Enforce role separation!
+        if (user.role !== targetRole) {
+          throw new Error(`Unauthorized: You do not have ${targetRole} privileges.`);
+        }
+
         return {
           id: user.id,
           name: user.name,
           email: user.email,
-          role: user.role, // We MUST inject the role into the session
+          role: user.role,
+          phoneNumber: user.phoneNumber,
         };
       }
     })
   ],
   callbacks: {
-    // 4. JWT Injection: Happens the exact millisecond a user logs in
     async jwt({ token, user }) {
       if (user) {
-        // We attach the database role directly into the encrypted JWT cookie
         token.role = (user as any).role;
         token.id = user.id;
+        token.phoneNumber = (user as any).phoneNumber;
+        token.name = user.name;
       }
       return token;
     },
-    // 5. Session Hydration: Exposes the JWT data to the React Frontend
     async session({ session, token }) {
       if (session.user) {
         (session.user as any).role = token.role;
         (session.user as any).id = token.id;
+        (session.user as any).phoneNumber = token.phoneNumber;
+        session.user.name = token.name;
       }
       return session;
     }
   },
   session: {
     strategy: "jwt",
-    maxAge: 24 * 60 * 60, // 24 Hours
+    maxAge: 24 * 60 * 60,
   },
   secret: process.env.NEXTAUTH_SECRET || "super_secret_sacco_key_2026",
   pages: {
-    signIn: "/login", // Tell NextAuth to use our custom login page
+    signIn: "/login",
+  },
+  cookies: {
+    sessionToken: {
+      name: cookieName,
+      options: {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        secure: process.env.NODE_ENV === "production",
+      }
+    }
   }
-};
+});
+
+const cookiePrefix = process.env.NODE_ENV === "production" ? "__Secure-" : "";
+
+// Export the 3 distinct configs
+export const adminAuthOptions = createAuthOptions("ADMIN", `${cookiePrefix}sacco-admin-token`);
+export const devAuthOptions = createAuthOptions("DEVELOPER", `${cookiePrefix}sacco-dev-token`);
+export const memberAuthOptions = createAuthOptions("MEMBER", `${cookiePrefix}sacco-member-token`);
+
+// Export a generic authOptions that just defaults to ADMIN, for backwards compatibility
+// during the transition, though we will update all routes.
+export const authOptions = adminAuthOptions;
