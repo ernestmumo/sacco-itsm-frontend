@@ -1,4 +1,6 @@
 import { PrismaClient } from '@prisma/client'
+import bcrypt from 'bcryptjs'
+
 const prisma = new PrismaClient()
 
 async function main() {
@@ -9,10 +11,13 @@ async function main() {
     return;
   }
 
+  const defaultPasswordHash = await bcrypt.hash('password123', 10);
+
   await prisma.user.create({
     data: {
       name: 'E. Njoroge',
       email: 'enjoroge@sacco.com',
+      password: defaultPasswordHash,
       role: 'DEVELOPER'
     }
   });
@@ -21,6 +26,7 @@ async function main() {
     data: {
       name: 'Alice Backend',
       email: 'alice@sacco.com',
+      password: defaultPasswordHash,
       role: 'DEVELOPER'
     }
   });

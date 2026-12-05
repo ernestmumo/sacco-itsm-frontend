@@ -198,8 +198,11 @@ export default async function IncidentArchivePage({
                         </span>
                       </div>
                       <div className="col-span-2">
-                        <span className="text-slate-300 font-mono bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md inline-block truncate max-w-full" title={ticket.vendor.name}>
-                          {ticket.vendor.name}
+                        <span
+                          className="text-slate-300 font-mono bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md inline-block truncate max-w-full"
+                          title={ticket.vendor?.name ?? (ticket.source === "MEMBER_APP" ? "Member Request" : "System")}
+                        >
+                          {ticket.vendor?.name ?? (ticket.source === "MEMBER_APP" ? "Member Request" : "System")}
                         </span>
                       </div>
                       <div className="col-span-2 flex flex-col">
