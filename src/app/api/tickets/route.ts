@@ -1,44 +1,38 @@
-import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
+import { createTenantManualTicket } from "@/lib/itsm-admin";
+import { toSettlementErrorResponse } from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export async function POST(request: Request) {
-    try {
-        const body = await request.json();
-        const { vendorId, severity, summary, description } = body;
+  try {
+    const tenant = await getTenantContext("ADMIN");
+    const body = (await request.json()) as {
+      vendorId?: unknown;
+      severity?: unknown;
+      summary?: unknown;
+      description?: unknown;
+    };
 
-        // Basic validation
-        if (!vendorId || !severity || !summary) {
-            return NextResponse.json(
-                { error: "vendorId, severity, and summary are required" },
-                { status: 400 }
-            );
-        }
+    const ticket = await createTenantManualTicket({
+      tenant,
+      vendorId: body.vendorId,
+      severity: body.severity,
+      summary: body.summary,
+      description: body.description,
+    });
 
-        // --- DYNAMIC SLA CALCULATION ---
-        // Enterprise rule: CRITICAL = 4 hrs, MEDIUM = 12 hrs, LOW = 24 hrs
-        let hoursToBreach = 24;
-        if (severity === "CRITICAL") hoursToBreach = 4;
-        if (severity === "MEDIUM") hoursToBreach = 12;
-        
-        const slaBreachAt = new Date(Date.now() + hoursToBreach * 60 * 60 * 1000);
-        // -------------------------------
+    return NextResponse.json(ticket, { status: 201 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
 
-        const ticket = await prisma.ticket.create({
-            data: {
-                vendorId,
-                severity,
-                summary,
-                description: description || "",
-                slaBreachAt, // Injecting the calculated timer!
-            },
-        });
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
 
-        return NextResponse.json(ticket, { status: 201 });
-    } catch (error) {
-        console.error("Failed to create ticket:", error);
-        return NextResponse.json(
-            { error: "Failed to create ticket" },
-            { status: 500 }
-        );
-    }
+    console.error("Failed to create ticket:", error);
+    return NextResponse.json(
+      { error: "Failed to create ticket" },
+      { status: 500 }
+    );
+  }
 }

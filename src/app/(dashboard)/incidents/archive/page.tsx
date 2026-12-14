@@ -1,5 +1,9 @@
+export const dynamic = "force-dynamic";
+
+import { Prisma, TicketSeverity, TicketStatus } from "@prisma/client";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import { ArchiveFilters } from "@/components/ArchiveFilters";
 
 export default async function IncidentArchivePage({ 
@@ -7,16 +11,17 @@ export default async function IncidentArchivePage({
 }: { 
   searchParams: Promise<{ [key: string]: string | string[] | undefined }> 
 }) {
+  const tenant = await requireTenantPageSession("ADMIN");
   const params = await searchParams;
 
   // --- CHUNK 2: THE CORE SEARCH ENGINE ---
   // 1. Extract the values from the URL
-  const query = typeof params.query === 'string' ? params.query : undefined;
-  const vendorId = typeof params.vendorId === 'string' ? params.vendorId : undefined;
-  const severity = typeof params.severity === 'string' ? params.severity : undefined;
-  const status = typeof params.status === 'string' ? params.status : undefined;
-  const isOverride = typeof params.overrideStatus === 'string' && params.overrideStatus === 'true';
-  const page = typeof params.page === 'string' ? parseInt(params.page) || 1 : 1;
+  const query = typeof params.query === "string" ? params.query : undefined;
+  const vendorId = typeof params.vendorId === "string" ? params.vendorId : undefined;
+  const severity = typeof params.severity === "string" ? params.severity : undefined;
+  const status = typeof params.status === "string" ? params.status : undefined;
+  const isOverride = typeof params.overrideStatus === "string" && params.overrideStatus === "true";
+  const page = typeof params.page === "string" ? Math.max(1, parseInt(params.page, 10) || 1) : 1;
   const pageSize = 10;
 
   // Helper to build pagination links while preserving filters
@@ -25,28 +30,35 @@ export default async function IncidentArchivePage({
     Object.entries(params).forEach(([key, value]) => {
       if (value) newParams.set(key, value.toString());
     });
-    newParams.set('page', newPage.toString());
+    newParams.set("page", newPage.toString());
     return `?${newParams.toString()}`;
   };
 
-  // 2. Build the dynamic SQL 'WHERE' clause
-  // Default Archive Rule: Only show tickets that are no longer active
-  let statusFilter: any = { in: ["RESOLVED", "CLOSED"] };
-  
+  // 2. Build the dynamic SQL 'WHERE' clause scoped strictly to this SACCO
+  let statusFilter: Prisma.EnumTicketStatusFilter | TicketStatus | undefined = {
+    in: [TicketStatus.RESOLVED, TicketStatus.CLOSED],
+  };
+
   if (isOverride) {
     statusFilter = undefined; // GLOBAL OVERRIDE: Show ALL statuses (Open & Closed)
   } else {
-    if (status === "RESOLVED") statusFilter = "RESOLVED";
-    if (status === "CLOSED") statusFilter = "CLOSED";
+    if (status === TicketStatus.RESOLVED) statusFilter = TicketStatus.RESOLVED;
+    if (status === TicketStatus.CLOSED) statusFilter = TicketStatus.CLOSED;
   }
 
-  const whereClause: any = {};
+  const whereClause: Prisma.TicketWhereInput = {
+    saccoId: tenant.saccoId,
+  };
   if (statusFilter) {
     whereClause.status = statusFilter;
   }
 
   if (vendorId && vendorId !== "all") whereClause.vendorId = vendorId;
-  if (severity && severity !== "all") whereClause.severity = severity;
+
+  const validSeverities = Object.values(TicketSeverity) as string[];
+  if (severity && severity !== "all" && validSeverities.includes(severity)) {
+    whereClause.severity = severity as TicketSeverity;
+  }
 
   if (query) {
     whereClause.OR = [
@@ -181,9 +193,11 @@ export default async function IncidentArchivePage({
                           className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded w-max mt-1 ${
                             ticket.severity === "CRITICAL"
                               ? "text-red-400 bg-red-500/10 border-red-500/20"
-                              : ticket.severity === "MEDIUM"
-                              ? "text-amber-400 bg-amber-500/10 border-amber-500/20"
-                              : "text-blue-400 bg-blue-500/10 border-blue-500/20"
+                              : ticket.severity === "HIGH"
+                                ? "text-orange-400 bg-orange-500/10 border-orange-500/20"
+                                : ticket.severity === "MEDIUM"
+                                  ? "text-amber-400 bg-amber-500/10 border-amber-500/20"
+                                  : "text-blue-400 bg-blue-500/10 border-blue-500/20"
                           }`}
                         >
                           {ticket.severity}

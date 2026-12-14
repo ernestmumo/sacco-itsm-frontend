@@ -1,13 +1,31 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { fetcher } from "@/lib/fetcher";
+import {
+  MEMBER_TICKET_CATEGORIES,
+  formatTicketCategory,
+} from "@/lib/ticket-routing";
 import { toast } from "react-hot-toast";
 import { format } from "date-fns";
 
+interface MemberTicket {
+  id: string;
+  category: string | null;
+  summary: string;
+  description: string;
+  status: string;
+  createdAt: string;
+}
+
 export default function MemberRequestsPage() {
-  const { data: tickets = [], error, isLoading, mutate } = useSWR("/api/member/requests", fetcher);
+  const router = useRouter();
+  const { data: tickets = [], error, isLoading, mutate } = useSWR<MemberTicket[]>(
+    "/api/member/requests",
+    fetcher
+  );
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -17,17 +35,6 @@ export default function MemberRequestsPage() {
     summary: "",
     description: ""
   });
-
-  const CATEGORIES = [
-    { label: "Select an issue category...", value: "" },
-    { label: "M-Pesa / Financial Failure", value: "MPESA_FAILURE" },
-    { label: "Transaction Dispute", value: "TRANSACTION_DISPUTE" },
-    { label: "KPLC Tokens Not Received", value: "UTILITY_NOT_RECEIVED" },
-    { label: "Airtime Not Received", value: "AIRTIME_NOT_RECEIVED" },
-    { label: "Loan Approval Delay", value: "LOAN_DELAY" },
-    { label: "Account / Profile Issue", value: "ACCOUNT_ISSUE" },
-    { label: "General Inquiry", value: "GENERAL" }
-  ];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,15 +54,19 @@ export default function MemberRequestsPage() {
       });
 
       if (!res.ok) {
-        throw new Error("Failed to submit request");
+        const payload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error || "Failed to submit request");
       }
 
       toast.success("Request submitted successfully", { id: toastId });
       setFormData({ category: "", summary: "", description: "" });
       setIsModalOpen(false);
       mutate(); // Refresh the list
-    } catch (err: any) {
-      toast.error(err.message, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to submit request",
+        { id: toastId }
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -125,7 +136,7 @@ export default function MemberRequestsPage() {
             </div>
             <h3 className="text-lg font-bold text-white mb-1">No requests found</h3>
             <p className="text-sm text-slate-400 max-w-sm">
-              You haven't raised any support tickets yet. If you experience an issue, use the button above to report it.
+              You haven&apos;t raised any support tickets yet. If you experience an issue, use the button above to report it.
             </p>
           </div>
         ) : (
@@ -140,15 +151,15 @@ export default function MemberRequestsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/30">
-                {tickets.map((ticket: any) => (
+                {tickets.map((ticket) => (
                   <tr 
                     key={ticket.id} 
                     className="hover:bg-slate-800/40 transition-colors group cursor-pointer"
-                    onClick={() => window.location.href = `/member/requests/${ticket.id}`}
+                    onClick={() => router.push(`/member/requests/${ticket.id}`)}
                   >
                     <td className="py-4 pl-4 text-sm">
                        <span className="text-slate-300 font-medium bg-slate-800/80 border border-slate-700/50 px-2.5 py-1 rounded-lg inline-block">
-                         {CATEGORIES.find(c => c.value === ticket.category)?.label || ticket.category || "General"}
+                         {formatTicketCategory(ticket.category)}
                        </span>
                     </td>
                     <td className="py-4">
@@ -204,8 +215,9 @@ export default function MemberRequestsPage() {
                   disabled={isSubmitting}
                   className="w-full bg-slate-900/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all appearance-none"
                 >
-                  {CATEGORIES.map(cat => (
-                    <option key={cat.label} value={cat.value}>{cat.label}</option>
+                  <option value="">Select an issue category...</option>
+                  {MEMBER_TICKET_CATEGORIES.map((cat) => (
+                    <option key={cat.value} value={cat.value}>{cat.label}</option>
                   ))}
                 </select>
               </div>

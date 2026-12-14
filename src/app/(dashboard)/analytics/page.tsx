@@ -1,8 +1,14 @@
+export const dynamic = "force-dynamic";
+
+import type { Ticket } from "@prisma/client";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import MttrChart from "@/components/MttrChart";
 
 export default async function PerformanceAnalyticsPage() {
+  const tenant = await requireTenantPageSession("ADMIN");
+
   // --- CHUNK 1: DATE SCOPING & DATA FETCHING ---
   
   // 1. Establish Temporal Boundaries
@@ -17,9 +23,10 @@ export default async function PerformanceAnalyticsPage() {
   fourteenDaysAgo.setDate(now.getDate() - 14);
 
   // 2. Fetch Current Period Data (The primary dataset for our charts)
-  // We only pull tickets where 'createdAt' is greater than or equal to 7 days ago.
+  // Scoped strictly to this SACCO tenant
   const currentPeriodTickets = await prisma.ticket.findMany({
     where: {
+      saccoId: tenant.saccoId,
       createdAt: {
         gte: sevenDaysAgo,
       },
@@ -27,10 +34,10 @@ export default async function PerformanceAnalyticsPage() {
   });
 
   // 3. Fetch Previous Period Data (For calculating trend velocity)
-  // We pull tickets created between 14 and 7 days ago. This acts as our baseline
-  // to mathematically prove if the team is getting faster or slower.
+  // Scoped strictly to this SACCO tenant
   const previousPeriodTickets = await prisma.ticket.findMany({
     where: {
+      saccoId: tenant.saccoId,
       createdAt: {
         gte: fourteenDaysAgo,
         lt: sevenDaysAgo,
@@ -41,11 +48,12 @@ export default async function PerformanceAnalyticsPage() {
   // --- CHUNK 2: KPI METRIC CALCULATIONS ---
 
   // Helper function to calculate Average MTTR in minutes for an array of tickets
-  const calculateAverageMTTR = (tickets: any[]) => {
-    const resolvedTickets = tickets.filter((t: any) => t.resolvedAt !== null);
+  const calculateAverageMTTR = (tickets: Ticket[]) => {
+    const resolvedTickets = tickets.filter((t) => t.resolvedAt !== null);
     if (resolvedTickets.length === 0) return 0;
 
-    const totalMs = resolvedTickets.reduce((sum: number, t: any) => {
+    const totalMs = resolvedTickets.reduce((sum: number, t) => {
+      if (!t.resolvedAt) return sum;
       const ms = new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime();
       return sum + Math.max(0, ms);
     }, 0);
@@ -142,7 +150,7 @@ export default async function PerformanceAnalyticsPage() {
   let maxHeat = 0;
   let highestVolumeBlock = { day: "", time: "", count: 0 };
 
-  currentPeriodTickets.forEach((t: any) => {
+  currentPeriodTickets.forEach((t) => {
     const d = new Date(t.createdAt);
     // Find the correct column index by comparing against sevenDaysAgo
     const diffTime = Math.abs(d.getTime() - sevenDaysAgo.getTime());
@@ -192,13 +200,13 @@ export default async function PerformanceAnalyticsPage() {
 
   const vendorScorecards = vendors.map(vendor => {
     // 1. Filter the 7-day tickets for this specific vendor
-    const vendorTickets = currentPeriodTickets.filter((t: any) => t.vendorId === vendor.id);
+    const vendorTickets = currentPeriodTickets.filter((t) => t.vendorId === vendor.id);
     
     // 2. Calculate Avg MTTR
     const avgMttr = calculateAverageMTTR(vendorTickets);
     
     // 3. Calculate SLA Adherence
-    const vBreached = vendorTickets.filter((t: any) => {
+    const vBreached = vendorTickets.filter((t) => {
       if (!t.slaBreachAt) return false;
       const breachTime = new Date(t.slaBreachAt).getTime();
       if (t.resolvedAt) return new Date(t.resolvedAt).getTime() > breachTime;
@@ -261,7 +269,7 @@ export default async function PerformanceAnalyticsPage() {
             Internal Operations &amp; MTTR Analytics
           </h2>
           <p className="text-xs text-slate-400">
-            Resolution velocity metrics, temporal incident heatmaps, and vendor
+            {tenant.saccoName} • Resolution velocity metrics, temporal incident heatmaps, and vendor
             efficiency scorecards
           </p>
         </div>
@@ -554,7 +562,7 @@ export default async function PerformanceAnalyticsPage() {
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {vendorScorecards.map((vendor) => (
                 <div key={vendor.id} className="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-all">
                   <div>

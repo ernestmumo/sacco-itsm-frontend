@@ -1,20 +1,77 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
+interface PublicSacco {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 export default function SignupPage() {
   const router = useRouter();
+  const [saccos, setSaccos] = useState<PublicSacco[]>([]);
+  const [saccoId, setSaccoId] = useState("");
+  const [loadingSaccos, setLoadingSaccos] = useState(true);
+  const [saccoLoadError, setSaccoLoadError] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSaccos() {
+      try {
+        const res = await fetch("/api/public/saccos", { cache: "no-store" });
+        const data = (await res.json().catch(() => ({}))) as {
+          saccos?: PublicSacco[];
+          error?: string;
+        };
+
+        if (!res.ok || !Array.isArray(data.saccos)) {
+          throw new Error(data.error || "Unable to load SACCO list");
+        }
+
+        if (!cancelled) {
+          setSaccos(data.saccos);
+          if (data.saccos.length > 0) {
+            setSaccoId((current) => current || data.saccos![0].id);
+          } else {
+            setSaccoLoadError("No active SACCO workspaces are available.");
+          }
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setSaccoLoadError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load SACCO organizations"
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingSaccos(false);
+        }
+      }
+    }
+
+    loadSaccos();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading || loadingSaccos || !saccoId) return;
+
     setError("");
     setIsLoading(true);
 
@@ -22,18 +79,26 @@ export default function SignupPage() {
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, phoneNumber }),
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          password,
+          phoneNumber: phoneNumber.trim(),
+          saccoId,
+        }),
       });
 
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
 
       if (!res.ok) {
         throw new Error(data.error || "Failed to create account");
       }
 
       router.push("/login?success=account_created");
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Failed to create account"
+      );
     } finally {
       setIsLoading(false);
     }
@@ -106,7 +171,54 @@ export default function SignupPage() {
                 
                 {/* Form */}
                 <form className="space-y-4" onSubmit={handleSignup}>
-                  
+                  {/* Select Your SACCO */}
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="sacco-select"
+                      className="block text-[12px] leading-[16px] font-medium text-[#aeb9d0]"
+                    >
+                      Select Your SACCO
+                    </label>
+                    <div className="relative">
+                      <svg
+                        className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8d90a0] pointer-events-none"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"
+                        />
+                      </svg>
+                      <select
+                        id="sacco-select"
+                        required
+                        disabled={loadingSaccos || saccos.length === 0 || isLoading}
+                        value={saccoId}
+                        onChange={(e) => setSaccoId(e.target.value)}
+                        className="w-full bg-[#242a39] text-[#dde2f6] text-[13px] leading-[20px] font-normal px-4 py-3 rounded-lg border border-[#434655]/50 focus:outline-none focus:border-[#b4c5ff] focus:ring-1 focus:ring-[#b4c5ff] transition-all pl-10 disabled:opacity-60"
+                      >
+                        {loadingSaccos ? (
+                          <option value="">Loading active SACCOs...</option>
+                        ) : saccos.length === 0 ? (
+                          <option value="">No active SACCOs available</option>
+                        ) : (
+                          saccos.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                    {saccoLoadError && (
+                      <p className="text-[11px] text-amber-400">{saccoLoadError}</p>
+                    )}
+                  </div>
+
                   {/* Full Name */}
                   <div className="space-y-2">
                     <label className="block text-[12px] leading-[16px] font-medium text-[#aeb9d0]">Full Name</label>
@@ -141,6 +253,9 @@ export default function SignupPage() {
                         type="tel" 
                       />
                     </div>
+                    <p className="text-[11px] text-[#8d90a0]">
+                      Format: +2547XXXXXXXX or +2541XXXXXXXX
+                    </p>
                   </div>
 
 
@@ -174,23 +289,34 @@ export default function SignupPage() {
                       </svg>
                       <input 
                         required
+                        minLength={8}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         className="w-full bg-[#242a39] text-[#dde2f6] text-[13px] leading-[20px] font-normal px-4 py-3 rounded-lg border border-[#434655]/50 focus:outline-none focus:border-[#b4c5ff] focus:ring-1 focus:ring-[#b4c5ff] transition-all placeholder:text-[#8d90a0]/50 pl-10 pr-16" 
                         placeholder="••••••••••••" 
-                        type="password" 
+                        type={showPassword ? "text" : "password"} 
                       />
-                      <button className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] leading-[14px] font-medium tracking-[0.05em] text-[#b4c5ff] hover:underline" type="button">SHOW</button>
+                      <button
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] leading-[14px] font-medium tracking-[0.05em] text-[#b4c5ff] hover:underline"
+                        type="button"
+                      >
+                        {showPassword ? "HIDE" : "SHOW"}
+                      </button>
                     </div>
                   </div>
                   
                   {/* Submit Button */}
                   <button 
-                    disabled={isLoading}
+                    disabled={isLoading || loadingSaccos || !saccoId}
                     className="w-full bg-[#2563eb] hover:bg-[#2563eb]/90 disabled:opacity-50 disabled:cursor-not-allowed text-[#eeefff] text-[13px] leading-[16px] font-medium py-3.5 px-4 rounded-lg shadow-lg shadow-[#2563eb]/20 transition-all flex items-center justify-center gap-2 mt-4" 
                     type="submit"
                   >
-                    <span>{isLoading ? "Creating Account..." : "Create Account"}</span>
+                    <span>
+                      {isLoading
+                        ? "Provisioning SACCO Settlement Wallet..."
+                        : "Create Account"}
+                    </span>
                     {!isLoading && (
                       <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                         <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" />

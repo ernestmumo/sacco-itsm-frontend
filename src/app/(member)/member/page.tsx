@@ -1,46 +1,27 @@
 export const dynamic = "force-dynamic";
 
-import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
-import { redirect } from "next/navigation";
+import { requireTenantPageSession } from "@/lib/tenant";
+import { ensureMemberOnChainWallet } from "@/lib/member-wallet";
 import QuickTransactionHub from "@/components/QuickTransactionHub";
 import DataPrivacyHub from "@/components/DataPrivacyHub";
 
 export default async function MemberDashboardPage() {
-  const session = await getServerSession(memberAuthOptions);
+  const tenant = await requireTenantPageSession("MEMBER");
 
-  if (!session?.user?.id) {
-    redirect("/login");
-  }
-
-  const userId = session.user.id;
-
-  // Temporarily bypass strictly typed TS until the user runs 'npx prisma generate'
-  // Fetch the wallet to get Deposits & Share Capital
-  let wallet = await (prisma as any).memberWallet.findUnique({
-    where: { userId }
-  });
-
-  // Automatically seed the wallet for existing legacy users who log into this new portal
-  if (!wallet) {
-    wallet = await (prisma as any).memberWallet.create({
-      data: {
-        userId,
-        depositsBalance: 15000.0, // Initial dummy balance
-        shareCapitalBalance: 2000.0,
-      }
-    });
-  }
+  // Ensures the member has an active custodial Stellar settlement wallet (idempotent fast-path if already active)
+  const wallet = await ensureMemberOnChainWallet(tenant.userId);
 
   // Fetch all active loans to aggregate the outstanding balance
-  const loans = await (prisma as any).loanAccount.findMany({
-    where: { userId, status: "ACTIVE" }
+  const loans = await prisma.loanAccount.findMany({
+    where: { userId: tenant.userId, status: "ACTIVE" },
   });
 
   // Using a standard reducer to sum up financial data
-  const totalLoanBalance = loans.reduce((sum: number, loan: any) => sum + loan.outstandingBalance, 0);
+  const totalLoanBalance = loans.reduce(
+    (sum, loan) => sum + loan.outstandingBalance,
+    0
+  );
 
   // Rule: Borrowing Power = (Deposits * 3) - Active Loans
   const maxBorrowingPower = (wallet.depositsBalance * 3) - totalLoanBalance;
@@ -58,7 +39,7 @@ export default async function MemberDashboardPage() {
             Executive Summary
           </h1>
           <p className="text-slate-400 mt-1">
-            Your comprehensive financial overview and real-time borrowing limits.
+            {tenant.saccoName} — Your comprehensive financial overview and real-time borrowing limits.
           </p>
         </div>
       </div>

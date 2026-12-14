@@ -8,6 +8,60 @@ import VendorSearchInput from "@/components/VendorSearchInput";
 import NewTicketButton from "@/components/NewTicketButton";
 import { Suspense } from "react";
 
+interface VendorTicketItem {
+  id: string;
+  summary: string;
+  severity: string;
+  status: string;
+  assigneeId: string | null;
+  slaBreachAt: string | null;
+}
+
+interface EnrichedVendorTicket extends VendorTicketItem {
+  vendorName: string;
+  vendorSlug: string;
+}
+
+interface VendorTelemetryPing {
+  latencyMs: number;
+}
+
+interface VendorRecord {
+  id: string;
+  name: string;
+  slug: string;
+  category: string;
+  status: string;
+  slaContract?: { uptimeTarget: number } | null;
+  telemetryLogs: VendorTelemetryPing[];
+  tickets: VendorTicketItem[];
+}
+
+interface CategoryCountItem {
+  category: string;
+  _count: number;
+}
+
+interface VendorsApiResponse {
+  vendors: VendorRecord[];
+  categoryCounts: CategoryCountItem[];
+}
+
+function getSeverityBadgeClass(severity: string): string {
+  switch (severity) {
+    case "CRITICAL":
+      return "bg-red-500/20 text-red-400";
+    case "HIGH":
+      return "bg-orange-500/20 text-orange-400";
+    case "MEDIUM":
+      return "bg-amber-500/20 text-amber-400";
+    case "LOW":
+      return "bg-blue-500/20 text-blue-400";
+    default:
+      return "bg-slate-500/20 text-slate-300";
+  }
+}
+
 function VendorSLAsContent() {
   const searchParams = useSearchParams();
   const category = searchParams.get('category') || '';
@@ -21,7 +75,7 @@ function VendorSLAsContent() {
   const apiUrl = `/api/admin/vendors?${urlParams.toString()}`;
 
   // SWR Magic: Fetch data and automatically poll every 5 seconds
-  const { data, error, isLoading } = useSWR(apiUrl, fetcher, { 
+  const { data, error, isLoading } = useSWR<VendorsApiResponse>(apiUrl, fetcher, { 
     refreshInterval: 5000 
   });
 
@@ -36,25 +90,25 @@ function VendorSLAsContent() {
   const categoryCounts = data.categoryCounts;
 
   const getCategoryCount = (catName: string) => {
-    const match = categoryCounts.find((c: any) => c.category === catName);
+    const match = categoryCounts.find((c) => c.category === catName);
     return match ? match._count : 0;
   };
 
-  const allTickets = vendors.flatMap((v: any) =>
-    v.tickets.map((ticket: any) => ({ ...ticket, vendorName: v.name, vendorSlug: v.slug }))
+  const allTickets: EnrichedVendorTicket[] = vendors.flatMap((v) =>
+    v.tickets.map((ticket) => ({ ...ticket, vendorName: v.name, vendorSlug: v.slug }))
   );
 
-  const pendingTickets = allTickets.filter((t: any) => t.status === "OPEN" && !t.assigneeId);
-  const inProgressTickets = allTickets.filter((t: any) => t.status === "IN_PROGRESS" || (t.status === "OPEN" && t.assigneeId));
-  const resolvedTickets = allTickets.filter((t: any) => t.status === "RESOLVED" || t.status === "CLOSED");
+  const pendingTickets = allTickets.filter((t) => t.status === "OPEN" && !t.assigneeId);
+  const inProgressTickets = allTickets.filter((t) => t.status === "IN_PROGRESS" || (t.status === "OPEN" && Boolean(t.assigneeId)));
+  const resolvedTickets = allTickets.filter((t) => t.status === "RESOLVED" || t.status === "CLOSED");
 
   const now = new Date();
-  const breachedTickets = allTickets.filter((t: any) => 
+  const breachedTickets = allTickets.filter((t) => 
     t.slaBreachAt && new Date(t.slaBreachAt) < now && t.status !== "RESOLVED" && t.status !== "CLOSED"
   );
 
   const activeVendors = vendors.filter(
-    (v: any) => v.status === "DEGRADED" || v.status === "OPERATIONAL"
+    (v) => v.status === "DEGRADED" || v.status === "OPERATIONAL" || v.status === "OUTAGE"
   );
 
   return (
@@ -85,13 +139,13 @@ function VendorSLAsContent() {
             </Link>
 
             <Link
-              href="/vendor-slas?category=Mobile Money Gateway"
-              className={`font-semibold text-xs px-3.5 py-2 rounded-xl transition-all ${category === "Mobile Money Gateway"
+              href="/vendor-slas?category=Blockchain%20Settlement%20Rail"
+              className={`font-semibold text-xs px-3.5 py-2 rounded-xl transition-all ${category === "Blockchain Settlement Rail"
                 ? "bg-blue-600 text-white"
                 : "bg-slate-800/50 text-slate-400 hover:text-white border border-slate-700/40"
                 }`}
             >
-              Mobile Money Gateway ({getCategoryCount("Mobile Money Gateway")})
+              Blockchain Settlement Rail ({getCategoryCount("Blockchain Settlement Rail")})
             </Link>
 
             <Link
@@ -123,7 +177,7 @@ function VendorSLAsContent() {
               <span className="text-slate-300 font-medium">SLA: {vendors[0]?.slaContract?.uptimeTarget ?? 99.9}%</span>
             </div>
             <NewTicketButton
-              vendors={vendors.map((v: any) => ({ id: v.id, name: v.name }))}
+              vendors={vendors.map((v) => ({ id: v.id, name: v.name }))}
             />
             <Link
               href="/vendor-slas/telemetry"
@@ -158,16 +212,17 @@ function VendorSLAsContent() {
                 No pending tickets.
               </div>
             ) : (
-              pendingTickets.map((ticket: any) => (
-                <div key={ticket.id} className="bg-slate-800/50 backdrop-blur-md border border-slate-700/40 hover:border-slate-500/50 rounded-2xl p-4 shadow-md transition-all flex flex-col gap-2.5">
+              pendingTickets.map((ticket) => (
+                <Link
+                  key={ticket.id}
+                  href={`/incidents/${ticket.id}`}
+                  className="bg-slate-800/50 backdrop-blur-md border border-slate-700/40 hover:border-slate-500/50 rounded-2xl p-4 shadow-md transition-all flex flex-col gap-2.5"
+                >
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-blue-400 font-semibold text-xs">
                       #{ticket.vendorSlug}
                     </span>
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ticket.severity === "CRITICAL" ? "bg-red-500/20 text-red-400" :
-                      ticket.severity === "MEDIUM" ? "bg-amber-500/20 text-amber-400" :
-                        "bg-slate-500/20 text-slate-300"
-                      }`}>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getSeverityBadgeClass(ticket.severity)}`}>
                       {ticket.severity}
                     </span>
                   </div>
@@ -179,7 +234,7 @@ function VendorSLAsContent() {
                       Vendor: <strong className="text-slate-300 font-normal">{ticket.vendorName}</strong>
                     </span>
                   </div>
-                </div>
+                </Link>
               ))
             )}
           </div>
@@ -203,8 +258,14 @@ function VendorSLAsContent() {
                 No active SLA countdowns matching query.
               </div>
             ) : (
-              activeVendors.map((vendor: any) => {
+              activeVendors.map((vendor) => {
                 const latestPing = vendor.telemetryLogs[0];
+                const statusBadgeClass =
+                  vendor.status === "OUTAGE"
+                    ? "bg-red-500/20 text-red-300"
+                    : vendor.status === "DEGRADED"
+                      ? "bg-amber-500/20 text-amber-300"
+                      : "bg-emerald-500/20 text-emerald-300";
                 return (
                   <div
                     key={vendor.id}
@@ -214,7 +275,7 @@ function VendorSLAsContent() {
                       <span className="text-blue-400 font-semibold text-xs">
                         #{vendor.slug}
                       </span>
-                      <span className="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded text-[10px] font-semibold">
+                      <span className={`${statusBadgeClass} px-2 py-0.5 rounded text-[10px] font-semibold`}>
                         {vendor.status}
                       </span>
                     </div>
@@ -263,17 +324,23 @@ function VendorSLAsContent() {
                 No active assignments.
               </div>
             ) : (
-              inProgressTickets.map((ticket: any) => (
-                <div key={ticket.id} className="bg-indigo-500/10 backdrop-blur-md border border-indigo-500/40 hover:border-indigo-400 rounded-2xl p-4 shadow-lg shadow-indigo-500/10 transition-all flex flex-col gap-2.5">
+              inProgressTickets.map((ticket) => (
+                <Link
+                  key={ticket.id}
+                  href={`/incidents/${ticket.id}`}
+                  className="bg-indigo-500/10 backdrop-blur-md border border-indigo-500/40 hover:border-indigo-400 rounded-2xl p-4 shadow-lg shadow-indigo-500/10 transition-all flex flex-col gap-2.5"
+                >
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-indigo-400 font-bold text-xs">#{ticket.vendorSlug}</span>
-                    <span className="bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded text-[10px] font-bold">{ticket.severity}</span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getSeverityBadgeClass(ticket.severity)}`}>
+                      {ticket.severity}
+                    </span>
                   </div>
                   <div className="text-white font-semibold text-xs leading-snug">{ticket.summary}</div>
                   <div className="text-slate-400 text-[11px] border-t border-slate-700/30 pt-2 mt-0.5">
                     Vendor: <strong className="text-slate-300 font-medium">{ticket.vendorName}</strong>
                   </div>
-                </div>
+                </Link>
               ))
             )}
           </div>
@@ -297,17 +364,23 @@ function VendorSLAsContent() {
                 No breached SLAs.
               </div>
             ) : (
-              breachedTickets.map((ticket: any) => (
-                <div key={ticket.id} className="bg-red-500/10 backdrop-blur-md border border-red-500/40 hover:border-red-400 rounded-2xl p-4 shadow-lg shadow-red-500/10 transition-all flex flex-col gap-2.5">
+              breachedTickets.map((ticket) => (
+                <Link
+                  key={ticket.id}
+                  href={`/incidents/${ticket.id}`}
+                  className="bg-red-500/10 backdrop-blur-md border border-red-500/40 hover:border-red-400 rounded-2xl p-4 shadow-lg shadow-red-500/10 transition-all flex flex-col gap-2.5"
+                >
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-red-400 font-bold text-xs">#{ticket.vendorSlug}</span>
-                    <span className="bg-red-500/20 text-red-300 px-2 py-0.5 rounded text-[10px] font-bold">{ticket.severity}</span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getSeverityBadgeClass(ticket.severity)}`}>
+                      {ticket.severity}
+                    </span>
                   </div>
                   <div className="text-white font-semibold text-xs leading-snug">{ticket.summary}</div>
                   <div className="text-slate-400 text-[11px] border-t border-slate-700/30 pt-2 mt-0.5">
                     Vendor: <strong className="text-slate-300 font-medium">{ticket.vendorName}</strong>
                   </div>
-                </div>
+                </Link>
               ))
             )}
           </div>
@@ -331,9 +404,10 @@ function VendorSLAsContent() {
                 No tickets resolved today.
               </div>
             ) : (
-              resolvedTickets.map((ticket: any) => (
-                <div
+              resolvedTickets.map((ticket) => (
+                <Link
                   key={ticket.id}
+                  href={`/incidents/${ticket.id}`}
                   className="bg-slate-800/50 backdrop-blur-md border border-slate-700/40 hover:border-emerald-500/40 rounded-2xl p-4 shadow-md transition-all flex flex-col gap-2.5 opacity-90 hover:opacity-100"
                 >
                   <div className="flex items-center justify-between text-xs">
@@ -352,7 +426,7 @@ function VendorSLAsContent() {
                       Vendor: <strong className="text-emerald-400 font-normal">{ticket.vendorName}</strong>
                     </span>
                   </div>
-                </div>
+                </Link>
               ))
             )}
           </div>

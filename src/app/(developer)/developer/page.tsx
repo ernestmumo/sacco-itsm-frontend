@@ -1,4 +1,7 @@
+export const dynamic = "force-dynamic";
+
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import Link from "next/link";
 
 // ─── Type Helper ──────────────────────────────────────────────────────────────
@@ -37,37 +40,29 @@ function getIntegrationStatus(logs: { statusCode: number }[]) {
 // The result: the developer sees a fully populated page on first load.
 // No loading spinners. No skeleton screens. Real data, immediately.
 export default async function DeveloperHomePage() {
+  const tenant = await requireTenantPageSession("DEVELOPER");
+  const tenantWebhookFilter = {
+    OR: [{ saccoId: tenant.saccoId }, { saccoId: null }],
+  };
 
   // ── Database Queries ────────────────────────────────────────────────────────
-  // We run two parallel database queries using Promise.all().
-  // "Parallel" means they both fire at the exact same time and we wait
-  // for BOTH to finish before proceeding. If we awaited them sequentially
-  // (one then the other), total wait time = query1_time + query2_time.
-  // With Promise.all(), total wait time = max(query1_time, query2_time).
-  // On a production database, this can be the difference between a 200ms and
-  // a 400ms page load.
   const [vendors, recentWebhookLogs] = await Promise.all([
     prisma.vendor.findMany({
       include: {
-        // Include the 20 most recent telemetry pings per vendor.
-        // "orderBy: { timestamp: 'desc' }" means newest first.
-        // "take: 20" limits the result — we don't need all 10,000 historical
-        // pings to compute a current status; just the recent ones.
         telemetryLogs: {
           orderBy: { timestamp: "desc" },
           take: 20,
           select: { statusCode: true, latencyMs: true },
         },
-        // Include all webhook log failure counts per vendor.
         webhookLogs: {
+          where: tenantWebhookFilter,
           select: { resolved: true },
         },
       },
       orderBy: { name: "asc" },
     }),
-    // A separate query for the 8 most recent webhook events across ALL vendors,
-    // for the "Recent Activity" feed at the bottom of the page.
     prisma.webhookLog.findMany({
+      where: tenantWebhookFilter,
       take: 8,
       orderBy: { timestamp: "desc" },
       include: {
@@ -102,7 +97,7 @@ export default async function DeveloperHomePage() {
             Integration Health Dashboard
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Real-time status of all SACCO Connect API integrations and webhook pipelines.
+            {tenant.saccoName} • Real-time status of all SACCO Connect API integrations and webhook pipelines.
           </p>
         </div>
         <Link

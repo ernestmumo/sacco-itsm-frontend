@@ -1,67 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { deriveSeverity, deriveSlaDeadline } from "@/lib/ticket-routing";
+import {
+  createMemberSupportRequest,
+  listMemberRequests,
+} from "@/lib/itsm-admin";
+import { toSettlementErrorResponse } from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const tickets = await (prisma as any).ticket.findMany({
-      where: { 
-        memberId: session.user.id,
-        source: "MEMBER_APP"
-      },
-      orderBy: { createdAt: "desc" }
-    });
-
+    const tenant = await getTenantContext("MEMBER");
+    const tickets = await listMemberRequests(tenant);
     return NextResponse.json(tickets);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
     console.error("GET Member Tickets Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
+    const body = (await req.json()) as {
+      category?: unknown;
+      summary?: unknown;
+      description?: unknown;
+      escalatedTransactionIds?: unknown;
+    };
 
-    const { category, summary, description, escalatedTransactionIds } = await req.json();
-
-    if (!summary || !description) {
-      return NextResponse.json({ error: "Summary and Description are required" }, { status: 400 });
-    }
-
-    const severity = deriveSeverity(category);
-    const slaBreachAt = deriveSlaDeadline(severity);
-
-    const ticket = await (prisma as any).ticket.create({
-      data: {
-        memberId: session.user.id,
-        source: "MEMBER_APP",
-        category,
-        severity,
-        slaBreachAt,
-        summary,
-        description,
-        metadata: escalatedTransactionIds && escalatedTransactionIds.length > 0 
-          ? { escalatedTransactionIds } 
-          : undefined,
-      }
+    const ticket = await createMemberSupportRequest({
+      tenant,
+      category: body.category,
+      summary: body.summary,
+      description: body.description,
+      escalatedTransactionIds: body.escalatedTransactionIds,
     });
 
     return NextResponse.json({ success: true, ticket });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
     console.error("POST Member Ticket Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

@@ -1,11 +1,13 @@
 import MemberSidebar from "@/components/MemberSidebar";
 import { Toaster } from "react-hot-toast";
+import { requireTenantPageSession } from "@/lib/tenant";
 
-export default function MemberLayout({
+export default async function MemberLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const tenant = await requireTenantPageSession("MEMBER");
   return (
     <div className="min-h-screen bg-slate-50 font-mono relative overflow-x-hidden text-slate-800 antialiased selection:bg-blue-500 selection:text-white">
       {/* Toast Notification Provider */}
@@ -33,7 +35,11 @@ export default function MemberLayout({
       </div>
 
       {/* Floating Shell Components */}
-      <MemberSidebar />
+      <MemberSidebar
+        saccoName={tenant.saccoName}
+        saccoSlug={tenant.saccoSlug}
+        userName={tenant.name}
+      />
 
       {/* Main Canvas Area */}
       <main className="mt-20 md:mt-8 ml-[288px] mr-4 mb-4 relative z-10 flex flex-col min-h-[calc(100vh-2.5rem)]">

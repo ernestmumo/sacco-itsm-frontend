@@ -1,58 +1,67 @@
 "use client";
 
-export default function ExportButton({ logs, vendorSlug }: { logs: any[], vendorSlug: string }) {
+import { toast } from "react-hot-toast";
 
+export interface ExportableWebhookLog {
+  timestamp: Date | string;
+  targetEndpoint: string;
+  eventType: string;
+  errorMessage: string;
+  statusCode?: string | null;
+}
 
-    const handleExport = () => {
-        if (logs.length === 0) {
-            alert("No logs to export!");
-            return;
-        }
+function csvCell(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
 
-        // 1. Create the CSV Header (The top row in Excel)
-        let csvContent = "Timestamp,Endpoint,Event Type,Error Message,Status Code\n";
+export default function ExportButton({
+  logs,
+  vendorSlug,
+}: {
+  logs: ExportableWebhookLog[];
+  vendorSlug: string;
+}) {
+  const handleExport = () => {
+    if (logs.length === 0) {
+      toast.error("No logs to export!");
+      return;
+    }
 
-        // 2. Loop through every single log and build the rows
-        logs.forEach((log) => {
-            const time = `"${new Date(log.timestamp).toLocaleString()}"`;
+    // 1. Create the CSV Header
+    let csvContent = "Timestamp,Endpoint,Event Type,Error Message,Status Code\n";
 
-            const endpoint = log.targetEndpoint;
-            const event = log.eventType;
+    // 2. Build RFC-4180-safe CSV rows (escaping commas and internal quotes)
+    logs.forEach((log) => {
+      const time = csvCell(new Date(log.timestamp).toLocaleString());
+      const endpoint = csvCell(log.targetEndpoint || "");
+      const event = csvCell(log.eventType || "");
+      const error = csvCell(log.errorMessage || "");
+      const code = csvCell(log.statusCode || "");
 
-            // We wrap the error message in quotation marks just in case Safaricom 
-            // sends an error that has a comma in it (which would break the CSV!)
-            const error = `"${log.errorMessage || ""}"`;
-            const code = log.statusCode || "";
+      csvContent += `${time},${endpoint},${event},${error},${code}\n`;
+    });
 
-            // Add the row to our giant text string
-            csvContent += `${time},${endpoint},${event},${error},${code}\n`;
-        });
+    // 3. Create Blob & trigger browser download
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
 
-        // 3. Create a "Blob" (Binary Large Object)
-        // The browser needs the raw text converted into a physical file object in memory
-        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `${vendorSlug}_webhook_failures.csv`);
 
-        // 4. The "Hidden Link" Trick
-        // Browsers block downloads unless a user physically clicks a link.
-        // So, we use Javascript to invisibly create an <a> tag, attach the Blob to it,
-        // force a fake click on it, and then instantly destroy the link!
-        const link = document.createElement("a");
-        link.setAttribute("href", url);
-        link.setAttribute("download", `${vendorSlug}_webhook_failures.csv`);
- // The name of the file
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${logs.length} webhook failure log(s).`);
+  };
 
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-    };
-
-    return (
-        <button
-            onClick={handleExport}
-            className="text-xs bg-slate-900/80 hover:bg-slate-700/60 text-slate-300 px-3 py-1.5 rounded-xl transition-colors border border-slate-700/60"
-        >
-            Export Payload Logs
-        </button>
-    );
+  return (
+    <button
+      onClick={handleExport}
+      className="text-xs bg-slate-900/80 hover:bg-slate-700/60 text-slate-300 px-3 py-1.5 rounded-xl transition-colors border border-slate-700/60"
+    >
+      Export Payload Logs
+    </button>
+  );
 }

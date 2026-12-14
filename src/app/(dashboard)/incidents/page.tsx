@@ -4,8 +4,25 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { fetcher } from "@/lib/fetcher";
+import { formatTicketCategory } from "@/lib/ticket-routing";
 import { TriageFilters } from "@/components/TriageFilters";
 import { Suspense } from "react";
+
+interface AdminIncidentTicket {
+  id: string;
+  summary: string;
+  severity: string;
+  status: string;
+  source: string;
+  category: string | null;
+  assigneeId: string | null;
+  slaBreachAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  assignee?: { id: string; name: string } | null;
+  member?: { id: string; name: string } | null;
+  vendor?: { id: string; name: string; category: string } | null;
+}
 
 function IncidentsContent() {
   const searchParams = useSearchParams();
@@ -16,9 +33,11 @@ function IncidentsContent() {
   const PAGE_SIZE = 5;
 
   // SWR Magic: Fetch data and automatically poll every 10 seconds!
-  const { data: tickets = [], error, isLoading } = useSWR('/api/admin/incidents', fetcher, { 
-    refreshInterval: 10000 
-  });
+  const { data: tickets = [], error, isLoading } = useSWR<AdminIncidentTicket[]>(
+    '/api/admin/incidents',
+    fetcher,
+    { refreshInterval: 10000 }
+  );
 
   if (isLoading) {
     return <div className="p-8 text-center text-slate-400">Loading live incident telemetry...</div>;
@@ -27,13 +46,16 @@ function IncidentsContent() {
     return <div className="p-8 text-center text-red-500">Failed to load incident feed.</div>;
   }
 
+  const ticketList = Array.isArray(tickets) ? tickets : [];
+
   // --- MTTR CALCULATION ---
-  const resolvedTickets = tickets.filter((t: any) => t.resolvedAt !== null);
+  const resolvedTickets = ticketList.filter((t) => t.resolvedAt !== null);
   let mttrDisplay = "N/A";
 
   if (resolvedTickets.length > 0) {
-    const totalMs = resolvedTickets.reduce((sum: number, t: any) => {
-      return sum + (new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime());
+    const totalMs = resolvedTickets.reduce((sum: number, t) => {
+      if (!t.resolvedAt) return sum;
+      return sum + Math.max(0, new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime());
     }, 0);
     const avgMinutes = Math.round((totalMs / resolvedTickets.length) / 60000);
     mttrDisplay = avgMinutes < 60
@@ -44,21 +66,27 @@ function IncidentsContent() {
   const now = new Date();
   
   // -- CORRECTED ACTIVE COUNTS --
-  const activeTickets = tickets.filter((t: any) => t.status !== "RESOLVED" && t.status !== "CLOSED");
-  const activeCriticalCount = activeTickets.filter((t: any) => t.severity === "CRITICAL").length;
-  const activeUnassignedCount = activeTickets.filter((t: any) => !t.assigneeId).length;
+  const activeTickets = ticketList.filter((t) => t.status !== "RESOLVED" && t.status !== "CLOSED");
+  const activeCriticalCount = activeTickets.filter((t) => t.severity === "CRITICAL").length;
+  const activeUnassignedCount = activeTickets.filter((t) => !t.assigneeId).length;
   const activeAllCount = activeTickets.length;
 
-  const breachedCount = activeTickets.filter((t: any) => t.status === "OPEN" && t.slaBreachAt && new Date(t.slaBreachAt) < now).length;
+  const isActiveBreached = (t: AdminIncidentTicket) =>
+    t.status !== "RESOLVED" &&
+    t.status !== "CLOSED" &&
+    Boolean(t.slaBreachAt) &&
+    new Date(t.slaBreachAt as string) < now;
 
-  let displayTickets = tickets;
+  const breachedCount = activeTickets.filter(isActiveBreached).length;
+
+  let displayTickets = ticketList;
 
   if (filter === "breached") {
-    displayTickets = displayTickets.filter((t: any) => t.status === "OPEN" && t.slaBreachAt && new Date(t.slaBreachAt) < now);
+    displayTickets = displayTickets.filter(isActiveBreached);
   }
 
   if (query) {
-    displayTickets = displayTickets.filter((t: any) => 
+    displayTickets = displayTickets.filter((t) => 
       t.summary.toLowerCase().includes(query) || 
       t.id.toLowerCase().includes(query)
     );
@@ -167,7 +195,7 @@ function IncidentsContent() {
             </div>
 
             {/* 2. Controls, Filter Tabs */}
-            <TriageFilters activeCount={tickets.length} breachedCount={breachedCount} />
+            <TriageFilters activeCount={ticketList.length} breachedCount={breachedCount} />
 
             {/* 3. Incident List (Table/Rows) */}
             <div className="bg-slate-900/40 rounded-2xl border border-slate-700/40 overflow-hidden shadow-inner">
@@ -189,7 +217,7 @@ function IncidentsContent() {
                       No incidents match this filter on this page.
                     </div>
                   ) : (
-                    paginatedTickets.map((ticket: any) => {
+                    paginatedTickets.map((ticket) => {
                       let badgeColor = "bg-slate-500/10 border-slate-500/20 text-slate-400";
                       let dotColor = "bg-slate-500";
                       let pulse = "";
@@ -198,6 +226,9 @@ function IncidentsContent() {
                         badgeColor = "bg-red-500/10 border-red-500/20 text-red-400";
                         dotColor = "bg-red-500";
                         pulse = "animate-pulse";
+                      } else if (ticket.severity === "HIGH") {
+                        badgeColor = "bg-orange-500/10 border-orange-500/30 text-orange-400";
+                        dotColor = "bg-orange-500";
                       } else if (ticket.severity === "MEDIUM") {
                         badgeColor = "bg-amber-500/10 border-amber-500/30 text-amber-400";
                         dotColor = "bg-amber-500";
@@ -231,7 +262,7 @@ function IncidentsContent() {
                                     {ticket.member?.name || "Member Request"}
                                   </span>
                                   <span className="text-[9px] text-slate-500 bg-slate-800/50 px-1.5 py-0.5 rounded border border-slate-700/30 truncate max-w-[150px]">
-                                    {ticket.category || "General"}
+                                    {formatTicketCategory(ticket.category)}
                                   </span>
                                 </>
                               ) : (

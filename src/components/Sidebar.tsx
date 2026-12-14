@@ -4,12 +4,28 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-export default function Sidebar() {
+import type { AppRole } from "@/types/next-auth";
+
+interface SidebarProps {
+  saccoName?: string;
+  saccoSlug?: string;
+  userName?: string;
+  userRole?: AppRole;
+}
+
+export default function Sidebar({
+  saccoName,
+  saccoSlug,
+  userName: ssrUserName,
+  userRole: ssrUserRole,
+}: SidebarProps = {}) {
   const pathname = usePathname();
   const { data: session } = useSession();
-  
-  const userRole = (session?.user as any)?.role || "MEMBER";
-  const userName = session?.user?.name || "Guest User";
+
+  const userRole: AppRole = ssrUserRole || session?.user?.role || "ADMIN";
+  const userName = ssrUserName || session?.user?.name || "Admin User";
+  const activeSaccoName = saccoName || session?.user?.saccoName || "";
+  const activeSaccoSlug = saccoSlug || session?.user?.saccoSlug || "";
   
   const nameParts = userName.trim().split(/\s+/);
   const userInitials = nameParts.length > 1 
@@ -186,6 +202,19 @@ export default function Sidebar() {
             </div>
           </div>
         </div>
+
+        {/* Active SACCO Tenant Identity Badge */}
+        {activeSaccoName && (
+          <div
+            title={activeSaccoSlug || activeSaccoName}
+            className="mt-3 mx-1 px-3 py-1.5 rounded-xl bg-blue-600/10 border border-blue-500/25 flex items-center gap-2"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
+            <span className="text-[11px] font-bold text-blue-800 uppercase tracking-wider truncate">
+              {activeSaccoName}
+            </span>
+          </div>
+        )}
 
         {/* Navigation Link List */}
         <nav className="flex flex-col gap-1.5 mt-6">

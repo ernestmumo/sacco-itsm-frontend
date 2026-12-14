@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "react-hot-toast";
 
 interface NewTicketModalProps {
     isOpen: boolean;
@@ -13,7 +15,8 @@ export default function NewTicketModal({
     onClose,
     vendors,
 }: NewTicketModalProps) {
-    const [severity, setSeverity] = useState<"LOW" | "MEDIUM" | "CRITICAL">("CRITICAL");
+    const router = useRouter();
+    const [severity, setSeverity] = useState<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL">("CRITICAL");
     const [summary, setSummary] = useState("");
     const [description, setDescription] = useState("");
     const [selectedVendor, setSelectedVendor] = useState(vendors[0]?.id || "");
@@ -36,17 +39,21 @@ export default function NewTicketModal({
                 }),
             });
             if (!res.ok) {
-                const data = await res.json();
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
                 throw new Error(data.error || "Failed to create ticket");
             }
+            toast.success("Support ticket created and routed.");
             // Reset form and close modal on success
             setSeverity("CRITICAL");
             setSummary("");
             setDescription("");
             setSelectedVendor(vendors[0]?.id || "");
+            router.refresh();
             onClose();
         } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : "Something went wrong");
+            const message = err instanceof Error ? err.message : "Something went wrong";
+            setError(message);
+            toast.error(message);
         } finally {
             setIsSubmitting(false);
         }
@@ -112,7 +119,7 @@ export default function NewTicketModal({
                         <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                             Severity Level
                         </label>
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                             <button
                                 type="button"
                                 onClick={() => setSeverity("LOW")}
@@ -132,6 +139,16 @@ export default function NewTicketModal({
                                     }`}
                             >
                                 MEDIUM
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSeverity("HIGH")}
+                                className={`py-2.5 px-3 rounded-xl text-xs font-semibold text-center transition ${severity === "HIGH"
+                                    ? "border border-orange-500 bg-orange-500/20 text-orange-300"
+                                    : "border border-slate-700 bg-slate-800/40 text-slate-400 hover:border-orange-500/40"
+                                    }`}
+                            >
+                                HIGH
                             </button>
                             <button
                                 type="button"

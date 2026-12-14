@@ -1,46 +1,61 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
+
+const PREFERENCE_SELECT = {
+  id: true,
+  email: true,
+  name: true,
+  role: true,
+  saccoId: true,
+  alertInAppCritical: true,
+  alertEmailCritical: true,
+  alertInAppHigh: true,
+  alertEmailHigh: true,
+  alertInAppMedium: true,
+  alertEmailMedium: true,
+  alertInAppLow: true,
+  alertEmailLow: true,
+} as const;
 
 export async function PATCH(req: NextRequest) {
   try {
-    const body = await req.json();
-    
-    // In a real app with NextAuth, you would extract the user ID from the session:
-    // const session = await getServerSession();
-    // const userId = session.user.id;
-    
-    // For this MVP, we will hardcode the update to "Alice Admin"
-    // Fetch Alice's ID first:
-    const adminUser = await prisma.user.findFirst({
-      where: { name: "Alice Admin" }
-    });
+    const tenant = await getTenantContext("ADMIN");
+    const body = (await req.json()) as Record<string, unknown>;
 
-    if (!adminUser) {
-      return NextResponse.json({ error: "Admin user not found in database." }, { status: 404 });
+    const data: Record<string, boolean> = {};
+    const allowedFields = [
+      "alertInAppCritical",
+      "alertEmailCritical",
+      "alertInAppHigh",
+      "alertEmailHigh",
+      "alertInAppMedium",
+      "alertEmailMedium",
+      "alertInAppLow",
+      "alertEmailLow",
+    ] as const;
+
+    for (const field of allowedFields) {
+      if (typeof body[field] === "boolean") {
+        data[field] = body[field];
+      }
     }
 
-    // Update the database with the payload sent from the frontend
     const updatedUser = await prisma.user.update({
-      where: { id: adminUser.id },
-      data: {
-        alertInAppCritical: body.alertInAppCritical,
-        alertEmailCritical: body.alertEmailCritical,
-        alertInAppHigh: body.alertInAppHigh,
-        alertEmailHigh: body.alertEmailHigh,
-        alertInAppMedium: body.alertInAppMedium,
-        alertEmailMedium: body.alertEmailMedium,
-        alertInAppLow: body.alertInAppLow,
-        alertEmailLow: body.alertEmailLow,
-      }
+      where: { id: tenant.userId },
+      data,
+      select: PREFERENCE_SELECT,
     });
 
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       message: "Preferences saved successfully",
-      user: updatedUser 
+      user: updatedUser,
     });
-    
   } catch (error) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
     console.error("Failed to save user preferences:", error);
     return NextResponse.json(
       { error: "Internal Server Error" },
@@ -50,10 +65,11 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function GET() {
-  // A helper route to fetch Alice's current preferences on page load
   try {
-    const adminUser = await prisma.user.findFirst({
-      where: { name: "Alice Admin" }
+    const tenant = await getTenantContext("ADMIN");
+    const adminUser = await prisma.user.findUnique({
+      where: { id: tenant.userId },
+      select: PREFERENCE_SELECT,
     });
 
     if (!adminUser) {
@@ -62,6 +78,12 @@ export async function GET() {
 
     return NextResponse.json(adminUser);
   } catch (error) {
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

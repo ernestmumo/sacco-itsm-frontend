@@ -1,70 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import {
+  parsePositiveAmount,
+  settleGuarantorRepayment,
+  toSettlementErrorResponse,
+} from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
+    const { id: loanId } = await params;
+    const body = (await req.json()) as { amount?: unknown };
+    const amount = parsePositiveAmount(body.amount);
 
-    const { amount } = await req.json();
-    if (!amount || amount <= 0) {
-      return NextResponse.json({ error: "Invalid amount" }, { status: 400 });
-    }
-
-    const unwrappedParams = await params;
-    const loanId = unwrappedParams.id;
-
-    // ACID-compliant transaction to deduct from Guarantor's FOSA and pay off the loan
-    await (prisma as any).$transaction(async (tx: any) => {
-      // 1. Get guarantor's wallet
-      const wallet = await tx.memberWallet.findUnique({ where: { userId: session.user.id } });
-      if (!wallet || wallet.withdrawableBalance < amount) {
-        throw new Error("Insufficient FOSA Liquidity. Please deposit via M-Pesa to FOSA first.");
-      }
-
-      // 2. Get the defaulted loan
-      const loan = await tx.loanAccount.findUnique({ where: { id: loanId } });
-      if (!loan || loan.status !== "DEFAULTED") {
-        throw new Error("Loan is not in a DEFAULTED state or does not exist.");
-      }
-
-      // 3. Deduct from Guarantor FOSA
-      await tx.memberWallet.update({
-        where: { userId: session.user.id },
-        data: { withdrawableBalance: { decrement: amount } }
-      });
-
-      // 4. Reduce loan outstanding balance
-      const newOutstanding = Math.max(0, loan.outstandingBalance - amount);
-      await tx.loanAccount.update({
-        where: { id: loanId },
-        data: {
-          outstandingBalance: newOutstanding,
-          status: newOutstanding === 0 ? "CLEARED" : loan.status
-        }
-      });
-
-      // 5. Create Ledger Entry for Guarantor
-      await tx.transaction.create({
-        data: {
-          userId: session.user.id,
-          amount,
-          type: "INTERNAL_TRANSFER",
-          status: "COMPLETED",
-          metadata: { note: `Guarantor Repayment for Defaulted Loan ${loanId}` }
-        }
-      });
+    const result = await settleGuarantorRepayment({
+      tenant,
+      loanId,
+      amount,
     });
 
-    return NextResponse.json({ success: true, message: "Guarantor payment successful" });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json({
+      success: true,
+      message: "Guarantor payment successful",
+      transaction: result.transaction,
+      loan: result.loan,
+      stellarTxHash: result.settlement.txHash,
+      explorerUrl: result.settlement.explorerUrl,
+    });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
+    console.error("Guarantor Repayment API Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

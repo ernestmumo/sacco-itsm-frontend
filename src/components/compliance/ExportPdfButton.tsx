@@ -1,52 +1,76 @@
 "use client";
 
 import { useState } from "react";
+import { toast } from "react-hot-toast";
 
-export default function ExportPdfButton({ adminUserId }: { adminUserId: string }) {
+function extractDownloadFilename(
+  contentDisposition: string | null,
+  fallback: string
+): string {
+  if (!contentDisposition) return fallback;
+  const quotedMatch = contentDisposition.match(/filename="([^"]+)"/i);
+  if (quotedMatch?.[1]) return quotedMatch[1];
+  const bareMatch = contentDisposition.match(/filename=([^;\s]+)/i);
+  if (bareMatch?.[1]) return bareMatch[1].replace(/^["']|["']$/g, "");
+  return fallback;
+}
+
+export default function ExportPdfButton({ saccoSlug }: { saccoSlug?: string }) {
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExport = async () => {
     setIsExporting(true);
-    
+    const toastId = toast.loading("Compiling tenant-scoped compliance PDF...");
+
     try {
       const response = await fetch("/api/export/compliance-pdf", {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${adminUserId}`,
-          "Content-Type": "application/json"
-        }
+          "Content-Type": "application/json",
+        },
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        alert(`Export Failed: ${errorData.error}`);
+        const errorData = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        toast.error(errorData.error || "Failed to export compliance PDF.", {
+          id: toastId,
+        });
         setIsExporting(false);
         return;
       }
 
-      // Chunk 2: The server now returns a binary PDF Blob
       const blob = await response.blob();
-      
-      // Create a hidden anchor tag to force the browser to download the file
+      const dateStr = new Date().toISOString().split("T")[0];
+      const fallbackFilename = `${saccoSlug || "sacco"}_Compliance_Report_${dateStr}.pdf`;
+      const filename = extractDownloadFilename(
+        response.headers.get("Content-Disposition"),
+        fallbackFilename
+      );
+
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `SACCO_Compliance_Report_${new Date().toISOString().split('T')[0]}.pdf`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
-      
-      // Cleanup
+
       a.remove();
       window.URL.revokeObjectURL(url);
-      
-      // Simulate download delay to show UI state
+      toast.success(`Downloaded ${filename}`, { id: toastId });
+
       setTimeout(() => {
         setIsExporting(false);
-      }, 500);
-
-    } catch (error) {
+      }, 400);
+    } catch (error: unknown) {
       console.error("Failed to export PDF", error);
-      alert("A critical error occurred while attempting to contact the PDF engine.");
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "A critical error occurred while contacting the PDF engine.",
+        { id: toastId }
+      );
       setIsExporting(false);
     }
   };

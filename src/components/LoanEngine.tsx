@@ -1,7 +1,36 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "react-hot-toast";
+import { shortenHash } from "@/lib/utils";
+
+interface GuarantorRequestItem {
+  id: string;
+  guaranteedAmount: number;
+  loanApplication: {
+    purpose: string;
+    durationMonths: number;
+    user: {
+      name: string;
+    };
+  };
+}
+
+interface LoanItem {
+  id: string;
+  principalAmount: number;
+  outstandingBalance: number;
+  status: string;
+}
+
+interface ActiveGuaranteeItem {
+  guaranteeId: string;
+  loanAccountId: string;
+  borrowerName: string;
+  status: string;
+  outstandingBalance: number;
+}
 
 // --- LOAN SIMULATION MATH ENGINE ---
 export interface ScheduleRow {
@@ -67,6 +96,7 @@ export function calculateAmortizationSchedule(principal: number, months: number)
 // -----------------------------------
 
 export default function LoanEngine({ borrowingPower }: { borrowingPower: number }) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<"SIMULATE" | "APPLY" | "MY_LOANS" | "GUARANTORS">("SIMULATE");
   
   // --- SIMULATOR STATE ---
@@ -94,9 +124,9 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
   const [isApplying, setIsApplying] = useState(false);
 
   // Guarantor & My Loans State
-  const [requests, setRequests] = useState<any[]>([]);
-  const [myLoans, setMyLoans] = useState<any[]>([]);
-  const [activeGuarantees, setActiveGuarantees] = useState<any[]>([]);
+  const [requests, setRequests] = useState<GuarantorRequestItem[]>([]);
+  const [myLoans, setMyLoans] = useState<LoanItem[]>([]);
+  const [activeGuarantees, setActiveGuarantees] = useState<ActiveGuaranteeItem[]>([]);
   const [isLoadingRequests, setIsLoadingRequests] = useState(false);
   const [isActioning, setIsActioning] = useState<string | null>(null);
 
@@ -105,15 +135,15 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
     try {
       const res = await fetch("/api/loans/guarantors");
       if (res.ok) {
-        const data = await res.json();
+        const data = (await res.json()) as { requests?: GuarantorRequestItem[] };
         setRequests(data.requests || []);
       }
       const resGuar = await fetch("/api/loans/my-guarantees");
       if (resGuar.ok) {
-        const data = await resGuar.json();
+        const data = (await resGuar.json()) as { activeGuarantees?: ActiveGuaranteeItem[] };
         setActiveGuarantees(data.activeGuarantees || []);
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch guarantor requests");
     } finally {
       setIsLoadingRequests(false);
@@ -124,21 +154,13 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
     try {
       const res = await fetch("/api/loans/my-loans");
       if (res.ok) {
-        const data = await res.json();
+        const data = (await res.json()) as { loans?: LoanItem[] };
         setMyLoans(data.loans || []);
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch my loans");
     }
   };
-
-  useEffect(() => {
-    if (activeTab === "GUARANTORS") {
-      fetchRequests();
-    } else if (activeTab === "MY_LOANS") {
-      fetchMyLoans();
-    }
-  }, [activeTab]);
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -175,8 +197,11 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
       setAmount("");
       setPurpose("");
       setGuarantorEmail("");
-    } catch (error: any) {
-      toast.error(error.message, { id: loadingToast });
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Application failed",
+        { id: loadingToast }
+      );
     } finally {
       setIsApplying(false);
     }
@@ -184,7 +209,11 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
 
   const handleGuarantorAction = async (requestId: string, action: "APPROVE" | "REJECT") => {
     setIsActioning(requestId);
-    const loadingToast = toast.loading(`Processing your ${action.toLowerCase()}...`);
+    const loadingToast = toast.loading(
+      action === "APPROVE"
+        ? "Settling loan disbursement on Stellar..."
+        : "Processing guarantor rejection..."
+    );
 
     try {
       const res = await fetch(`/api/loans/guarantors/${requestId}`, {
@@ -193,16 +222,32 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
         body: JSON.stringify({ action }),
       });
 
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        stellarTxHash?: string;
+      };
 
       if (!res.ok) {
         throw new Error(data.error || "Action failed");
       }
 
-      toast.success(`Guarantor request ${action.toLowerCase()}d successfully.`, { id: loadingToast });
-      fetchRequests(); // Refresh the list
-    } catch (error: any) {
-      toast.error(error.message, { id: loadingToast });
+      if (action === "APPROVE" && typeof data.stellarTxHash === "string" && data.stellarTxHash) {
+        toast.success(
+          `Loan approved & disbursed! Ref: ${shortenHash(data.stellarTxHash)}`,
+          { id: loadingToast, duration: 6000 }
+        );
+      } else {
+        toast.success(`Guarantor request ${action.toLowerCase()}d successfully.`, {
+          id: loadingToast,
+        });
+      }
+      await fetchRequests(); // Refresh the list
+      router.refresh();
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Action failed",
+        { id: loadingToast }
+      );
     } finally {
       setIsActioning(null);
     }
@@ -212,28 +257,49 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
     const loadingToast = toast.loading("Simulating Default...");
     try {
       const res = await fetch(`/api/loans/default/${loanId}`, { method: "POST" });
-      if (!res.ok) throw new Error("Failed");
+      if (!res.ok) throw new Error("Failed to mark loan as defaulted");
       toast.success("Loan marked as DEFAULTED", { id: loadingToast });
-      fetchMyLoans();
-    } catch (error: any) {
-      toast.error("Error", { id: loadingToast });
+      await fetchMyLoans();
+      router.refresh();
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Error marking loan as defaulted",
+        { id: loadingToast }
+      );
     }
   };
 
-  const handleGuarantorRepayment = async (loanId: string, amount: number) => {
-    const loadingToast = toast.loading("Deducting from your FOSA to repay defaulter's loan...");
+  const handleGuarantorRepayment = async (loanId: string, repayAmount: number) => {
+    setIsActioning(loanId);
+    const loadingToast = toast.loading("Settling guarantee repayment on Stellar...");
     try {
       const res = await fetch(`/api/loans/repay-guarantee/${loanId}`, { 
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount })
+        body: JSON.stringify({ amount: repayAmount })
       });
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        stellarTxHash?: string;
+      };
       if (!res.ok) throw new Error(data.error || "Payment Failed");
-      toast.success("Payment successful! The SACCO thanks you for honoring your guarantee.", { id: loadingToast });
-      fetchRequests();
-    } catch (error: any) {
-      toast.error(error.message, { id: loadingToast });
+      const refSuffix =
+        typeof data.stellarTxHash === "string" && data.stellarTxHash
+          ? ` Ref: ${shortenHash(data.stellarTxHash)}`
+          : "";
+      toast.success(
+        `Payment successful! The SACCO thanks you for honoring your guarantee.${refSuffix}`,
+        { id: loadingToast, duration: 6000 }
+      );
+      await fetchRequests();
+      router.refresh();
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Payment Failed",
+        { id: loadingToast }
+      );
+    } finally {
+      setIsActioning(null);
     }
   };
 
@@ -262,7 +328,10 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
           Apply
         </button>
         <button
-          onClick={() => setActiveTab("MY_LOANS")}
+          onClick={() => {
+            setActiveTab("MY_LOANS");
+            void fetchMyLoans();
+          }}
           className={`flex-1 min-w-[120px] py-4 text-sm font-bold tracking-wide transition-colors ${
             activeTab === "MY_LOANS" 
               ? "text-blue-400 border-b-2 border-blue-500 bg-slate-800/30" 
@@ -272,7 +341,10 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
           My Loans
         </button>
         <button
-          onClick={() => setActiveTab("GUARANTORS")}
+          onClick={() => {
+            setActiveTab("GUARANTORS");
+            void fetchRequests();
+          }}
           className={`flex-1 min-w-[120px] py-4 text-sm font-bold tracking-wide transition-colors relative ${
             activeTab === "GUARANTORS" 
               ? "text-blue-400 border-b-2 border-blue-500 bg-slate-800/30" 
@@ -615,9 +687,10 @@ export default function LoanEngine({ borrowingPower }: { borrowingPower: number 
                       {guar.status === "DEFAULTED" && (
                         <button
                           onClick={() => handleGuarantorRepayment(guar.loanAccountId, guar.outstandingBalance)}
-                          className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-lg shadow-lg"
+                          disabled={isActioning === guar.loanAccountId}
+                          className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg shadow-lg"
                         >
-                          Pay Defaulter's Loan
+                          {isActioning === guar.loanAccountId ? "Settling..." : "Pay Defaulter's Loan"}
                         </button>
                       )}
                     </div>

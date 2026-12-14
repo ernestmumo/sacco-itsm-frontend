@@ -1,16 +1,18 @@
 import DevSidebar from "@/components/DevSidebar";
 import { Toaster } from "react-hot-toast";
+import { requireTenantPageSession } from "@/lib/tenant";
 
 // The Developer Portal Layout is the master shell that wraps every single
 // page inside the /(developer)/ route group. It is the structural twin of
 // the Admin DashboardLayout, but it mounts DevSidebar instead of Sidebar.
 // This one component swap is what gives the entire Developer Portal
 // its separate identity while sharing the exact same visual language.
-export default function DeveloperLayout({
+export default async function DeveloperLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const tenant = await requireTenantPageSession("DEVELOPER");
   return (
     // The outermost div is the full-screen canvas.
     // "min-h-screen" guarantees it stretches to at least the full viewport height,
@@ -98,7 +100,11 @@ export default function DeveloperLayout({
           on the left side of the screen independently of this layout's flex/grid.
           This means it renders correctly no matter how deep a developer navigates.
       ─────────────────────────────────────────────────────────────────────── */}
-      <DevSidebar />
+      <DevSidebar
+        saccoName={tenant.saccoName}
+        saccoSlug={tenant.saccoSlug}
+        userName={tenant.name}
+      />
 
       {/* ── Main Content Canvas ──────────────────────────────────────────────────
           The <main> tag is a semantic HTML5 landmark element.

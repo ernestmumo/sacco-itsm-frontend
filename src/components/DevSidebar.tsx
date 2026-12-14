@@ -8,11 +8,23 @@ import { useSession } from "next-auth/react";
 // users with the DEVELOPER role. It is visually identical to the Admin Sidebar
 // but contains a completely different set of navigation links, tailored
 // to an engineer's workflow — API health, webhook logs, key management, and docs.
-export default function DevSidebar() {
+interface DevSidebarProps {
+  saccoName?: string;
+  saccoSlug?: string;
+  userName?: string;
+}
+
+export default function DevSidebar({
+  saccoName,
+  saccoSlug,
+  userName: ssrUserName,
+}: DevSidebarProps = {}) {
   const pathname = usePathname();
   const { data: session } = useSession();
 
-  const userName = session?.user?.name || "Developer";
+  const userName = ssrUserName || session?.user?.name || "Developer";
+  const activeSaccoName = saccoName || session?.user?.saccoName || "";
+  const activeSaccoSlug = saccoSlug || session?.user?.saccoSlug || "";
   // We generate initials dynamically so the badge always reflects the real
   // developer's name, not a hardcoded placeholder.
   const nameParts = userName.trim().split(/\s+/);
@@ -115,6 +127,19 @@ export default function DevSidebar() {
             </div>
           </div>
         </div>
+
+        {/* Active SACCO Tenant Identity Badge */}
+        {activeSaccoName && (
+          <div
+            title={activeSaccoSlug || activeSaccoName}
+            className="mt-3 mx-1 px-3 py-1.5 rounded-xl bg-violet-600/10 border border-violet-500/25 flex items-center gap-2"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
+            <span className="text-[11px] font-bold text-violet-800 uppercase tracking-wider truncate">
+              {activeSaccoName}
+            </span>
+          </div>
+        )}
 
         {/* Navigation: We .map() over navItems to render each link.
             The isActive logic uses pathname from usePathname() to check

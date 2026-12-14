@@ -1,35 +1,29 @@
+export const dynamic = "force-dynamic";
+
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import { SlaTimer } from "@/components/SlaTimer";
 import { UptimeDropdown } from "@/components/UptimeDropdown";
 import AutoRefresh from "@/components/AutoRefresh";
 import os from "os";
 
-export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ window?: string }> }) {
+async function loadDashboardData(saccoId: string, days: number) {
   const t0 = performance.now();
+  const now = new Date();
+  const thresholdDate = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
 
-  const resolvedSearchParams = await searchParams;
-  const windowParam = resolvedSearchParams.window || '30d';
-  let days = 30;
-  if (windowParam === '24h') days = 1;
-  else if (windowParam === '14d') days = 14;
-  
-  const thresholdDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-
-  // 1. Fetch all unresolved tickets from the database
+  // 1. Fetch all unresolved tickets for this SACCO
   const activeTickets = await prisma.ticket.findMany({
-    where: { status: { notIn: ["RESOLVED", "CLOSED"] } },
+    where: {
+      saccoId,
+      status: { notIn: ["RESOLVED", "CLOSED"] },
+    },
     include: { vendor: true },
     orderBy: { createdAt: "desc" },
   });
 
-  // 2. Sort them so CRITICAL issues are always at the top, and take the top 5
-  const triageTickets = activeTickets.sort((a, b) => {
-    const weights: Record<string, number> = { CRITICAL: 3, MEDIUM: 2, LOW: 1 };
-    return (weights[b.severity] || 0) - (weights[a.severity] || 0);
-  }).slice(0, 5);
-
-  // 3. Fetch Vendors for dynamic uplink status
+  // 2. Fetch Vendors for dynamic uplink status
   const vendors = await prisma.vendor.findMany({
     include: {
       slaContract: true,
@@ -40,45 +34,97 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     },
   });
 
-  const processedVendors = vendors.map(v => {
-    const totalPings = v.telemetryLogs.length;
-    const successfulPings = v.telemetryLogs.filter(log => !log.isDegraded).length;
-    const trueUptime = totalPings > 0 
-      ? ((successfulPings / totalPings) * 100).toFixed(2)
-      : "100.00";
-    return {
-      ...v,
-      trueUptime,
-      latestPing: v.telemetryLogs[0]
-    };
+  // 3. Fetch all tenant tickets for SLA compliance
+  const allTickets = await prisma.ticket.findMany({
+    where: { saccoId },
+    select: { slaBreachAt: true, resolvedAt: true },
   });
-
-  const safaricom = processedVendors.find(v => v.slug === "safaricom-mpesa");
-  const cbs = processedVendors.find(v => v.slug === "fintech-cbs");
-  const ussd = processedVendors.find(v => v.slug === "ussd-gateway");
-
-  const safaricomLatency = safaricom?.latestPing?.latencyMs || "N/A";
-  const safaricomStatus = safaricom?.latestPing ? (safaricom.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (safaricom?.status || "UNKNOWN");
-  
-  const cbsLatency = cbs?.latestPing?.latencyMs || "N/A";
-  const cbsStatus = cbs?.latestPing ? (cbs.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (cbs?.status || "UNKNOWN");
-  const cbsUptime = cbs?.trueUptime || "100.00";
-  
-  const ussdLatency = ussd?.latestPing?.latencyMs || "N/A";
-  const ussdStatus = ussd?.latestPing ? (ussd.latestPing.isDegraded ? 'DEGRADED' : 'OPERATIONAL') : (ussd?.status || "UNKNOWN");
-  const ussdUptime = ussd?.trueUptime || "100.00";
-
-  const activeCount = activeTickets.length;
-  const criticalCount = activeTickets.filter(t => t.severity === "CRITICAL").length;
-
-  const allTickets = await prisma.ticket.findMany();
-  const breachedCount = allTickets.filter(t => t.slaBreachAt && t.slaBreachAt < new Date()).length;
-  const slaCompliance = allTickets.length > 0 
-    ? (((allTickets.length - breachedCount) / allTickets.length) * 100).toFixed(1) 
-    : "100.0";
 
   const t1 = performance.now();
   const dbLatency = (t1 - t0).toFixed(0);
+
+  return { activeTickets, vendors, allTickets, now, dbLatency };
+}
+
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ window?: string }> }) {
+  const tenant = await requireTenantPageSession("ADMIN");
+
+  const resolvedSearchParams = await searchParams;
+  const windowParam = resolvedSearchParams.window || "30d";
+  let days = 30;
+  if (windowParam === "24h") days = 1;
+  else if (windowParam === "14d") days = 14;
+
+  const { activeTickets, vendors, allTickets, now, dbLatency } =
+    await loadDashboardData(tenant.saccoId, days);
+
+  // Sort so CRITICAL -> HIGH -> MEDIUM -> LOW appear at the top, and take top 5
+  const severityWeights: Record<string, number> = {
+    CRITICAL: 4,
+    HIGH: 3,
+    MEDIUM: 2,
+    LOW: 1,
+  };
+  const triageTickets = [...activeTickets]
+    .sort((a, b) => (severityWeights[b.severity] || 0) - (severityWeights[a.severity] || 0))
+    .slice(0, 5);
+
+  const processedVendors = vendors.map((v) => {
+    const totalPings = v.telemetryLogs.length;
+    const successfulPings = v.telemetryLogs.filter((log) => !log.isDegraded).length;
+    const trueUptime =
+      totalPings > 0 ? ((successfulPings / totalPings) * 100).toFixed(2) : "100.00";
+    return {
+      ...v,
+      trueUptime,
+      latestPing: v.telemetryLogs[0],
+    };
+  });
+
+  const resolveVendorStatus = (
+    vendor: (typeof processedVendors)[number] | undefined
+  ): string => {
+    if (!vendor) return "UNKNOWN";
+    return vendor.status || "UNKNOWN";
+  };
+
+  const stellarHorizon = processedVendors.find((v) => v.slug === "stellar-horizon");
+  const cbs = processedVendors.find((v) => v.slug === "fintech-cbs");
+  const ussd = processedVendors.find((v) => v.slug === "ussd-gateway");
+
+  const stellarLatency = stellarHorizon?.latestPing?.latencyMs ?? "N/A";
+  const stellarStatus = resolveVendorStatus(stellarHorizon);
+  const stellarUptime = stellarHorizon?.trueUptime || "100.00";
+
+  const cbsLatency = cbs?.latestPing?.latencyMs ?? "N/A";
+  const cbsStatus = resolveVendorStatus(cbs);
+  const cbsUptime = cbs?.trueUptime || "100.00";
+
+  const ussdLatency = ussd?.latestPing?.latencyMs ?? "N/A";
+  const ussdStatus = resolveVendorStatus(ussd);
+  const ussdUptime = ussd?.trueUptime || "100.00";
+
+  const activeCount = activeTickets.length;
+  const criticalCount = activeTickets.filter((t) => t.severity === "CRITICAL").length;
+
+  const breachedCount = allTickets.filter((t) => {
+    if (!t.slaBreachAt) return false;
+    const breachTime = new Date(t.slaBreachAt).getTime();
+    if (t.resolvedAt) {
+      return new Date(t.resolvedAt).getTime() > breachTime;
+    }
+    return now.getTime() > breachTime;
+  }).length;
+  const slaCompliance =
+    allTickets.length > 0
+      ? (((allTickets.length - breachedCount) / allTickets.length) * 100).toFixed(1)
+      : "100.0";
+
+  const allUplinksOperational =
+    processedVendors.length > 0 &&
+    processedVendors.every((v) => v.status === "OPERATIONAL");
+  const hasOutage = processedVendors.some((v) => v.status === "OUTAGE");
+
   const hostname = os.hostname();
 
   return (
@@ -110,10 +156,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
         {/* Top Row: KPI Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-5 mb-6">
-          {/* Card 1: M-PESA GATEWAY */}
+          {/* Card 1: STELLAR HORIZON */}
           <div className="bg-slate-800/50 backdrop-blur-md border border-slate-600/30 border-t-2 border-t-emerald-400 rounded-2xl p-5 shadow-lg relative overflow-hidden flex flex-col justify-between transition-all hover:border-slate-500/50">
             <div className="flex items-center justify-between text-slate-400 text-xs tracking-wider uppercase font-medium">
-              <span>M-PESA GATEWAY</span>
+              <span>STELLAR HORIZON</span>
               <svg
                 className="w-4 h-4 text-emerald-400/80"
                 fill="none"
@@ -128,12 +174,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                 />
               </svg>
             </div>
-            <div className={`${safaricomStatus === 'OPERATIONAL' ? 'text-emerald-300' : 'text-red-400'} font-bold text-lg tracking-tight mt-2`}>
-              {safaricomStatus}
+            <div className={`${stellarStatus === "OPERATIONAL" ? "text-emerald-300" : "text-red-400"} font-bold text-lg tracking-tight mt-2`}>
+              {stellarStatus}
             </div>
             <div className="flex items-center gap-1.5 text-slate-400 text-[11px] mt-1 whitespace-nowrap">
-              <span className={`w-2 h-2 rounded-full ${safaricomStatus === 'OPERATIONAL' ? 'bg-emerald-500' : 'bg-red-500 animate-pulse flex-shrink-0'}`} />
-              <span className="truncate">● {safaricomLatency}ms Latency • {safaricom?.trueUptime || "100.00"}% Uptime</span>
+              <span className={`w-2 h-2 rounded-full ${stellarStatus === "OPERATIONAL" ? "bg-emerald-500" : "bg-red-500 animate-pulse flex-shrink-0"}`} />
+              <span className="truncate">● {stellarLatency}ms Latency • {stellarUptime}% Uptime</span>
             </div>
           </div>
 
@@ -298,6 +344,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                       triageTickets.map((ticket) => {
                         let badgeClass = "bg-slate-500/20 text-slate-300";
                         if (ticket.severity === "CRITICAL") badgeClass = "bg-red-500/20 text-red-300";
+                        if (ticket.severity === "HIGH") badgeClass = "bg-orange-500/20 text-orange-300";
                         if (ticket.severity === "MEDIUM") badgeClass = "bg-amber-500/20 text-amber-300";
                         if (ticket.severity === "LOW") badgeClass = "bg-blue-500/20 text-blue-300";
 
@@ -394,8 +441,20 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             </div>
 
             <div className="pt-3 border-t border-slate-700/40 mt-4 text-[11px] text-slate-400 flex items-center justify-between">
-              <span className="text-emerald-400 font-medium">
-                ALL UPLINKS STABLE
+              <span
+                className={`font-medium ${
+                  allUplinksOperational
+                    ? "text-emerald-400"
+                    : hasOutage
+                      ? "text-red-400"
+                      : "text-amber-400"
+                }`}
+              >
+                {allUplinksOperational
+                  ? "ALL UPLINKS STABLE"
+                  : hasOutage
+                    ? "UPLINK OUTAGE DETECTED"
+                    : "DEGRADED UPLINK DETECTED"}
               </span>
               <span className="text-slate-500">AUTO-REFRESH 10S</span>
             </div>

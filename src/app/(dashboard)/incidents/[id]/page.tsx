@@ -1,59 +1,134 @@
+import { Role } from "@prisma/client";
 import Link from "next/link";
 import { SlaTimer } from "@/components/SlaTimer";
 import { AssignAgentDropdown } from "@/components/AssignAgentDropdown";
 import { ActivityInput } from "@/components/ActivityInput";
+import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
+import { getStellarTxUrl, shortenHash } from "@/lib/utils";
+import { TicketNotFound } from "@/components/TicketNotFound";
+import AutoRefresh from "@/components/AutoRefresh";
+
+export const dynamic = "force-dynamic";
 
 interface PageProps {
   params: Promise<{ id: string }>;
 }
 
-import { prisma } from "@/lib/prisma";
-import { TicketNotFound } from "@/components/TicketNotFound";
-import AutoRefresh from "@/components/AutoRefresh";
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
-export const dynamic = 'force-dynamic';
+function extractEscalatedTransactionIds(raw: unknown): string[] {
+  const obj = parseJsonObject(raw);
+  const list = obj?.escalatedTransactionIds;
+  if (!Array.isArray(list)) return [];
+  return Array.from(
+    new Set(
+      list
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+function getFailureDiagnostic(raw: unknown): string | null {
+  const meta = parseJsonObject(raw);
+  if (!meta) return null;
+  const txCode =
+    typeof meta.txResultCode === "string" && meta.txResultCode.trim()
+      ? meta.txResultCode.trim()
+      : null;
+  const opCodes = Array.isArray(meta.opResultCodes)
+    ? meta.opResultCodes.filter(
+        (c): c is string => typeof c === "string" && c.trim().length > 0
+      )
+    : [];
+
+  if (txCode && opCodes.length > 0) {
+    return `${txCode} • ${opCodes.join(", ")}`;
+  }
+  if (opCodes.length > 0) return opCodes.join(", ");
+  if (txCode) return txCode;
+  if (typeof meta.failureReason === "string" && meta.failureReason.trim()) {
+    return meta.failureReason.trim().slice(0, 72);
+  }
+  return null;
+}
 
 export default async function IncidentDetailPage({ params }: PageProps) {
+  const tenant = await requireTenantPageSession("ADMIN");
   const { id } = await params;
 
-  // --- PHASE 1: THE SERVER FETCH ---
-  // We fetch exactly one row from the database using its ID.
-  // We use `include` to grab the connected Vendor and Assignee automatically!
-  const ticket = await prisma.ticket.findUnique({
-    where: { id },
+  // --- PHASE 1: TENANT-SCOPED SERVER FETCH (Safe projections only!) ---
+  const ticket = await prisma.ticket.findFirst({
+    where: {
+      id,
+      saccoId: tenant.saccoId,
+    },
     include: {
       vendor: true,
-      assignee: true,
+      assignee: {
+        select: { id: true, name: true, email: true },
+      },
+      member: {
+        select: { id: true, name: true, email: true },
+      },
       activities: {
-        orderBy: { createdAt: 'asc' },
-        include: { user: true }
-      }
-    }
+        orderBy: { createdAt: "asc" },
+        include: {
+          user: {
+            select: { id: true, name: true, role: true },
+          },
+        },
+      },
+    },
   });
 
-  // --- PHASE 4 (CHUNK 2): FETCH THE DISPATCH ROSTER ---
-  // We query the database for all users who have the role of DEVELOPER.
-  // This gives the Admin the "roster" they need to reassign tickets.
-  const developers = await prisma.user.findMany({
-    where: { role: "DEVELOPER" }
-  });
-  // ----------------------------------------------------
-
-  // If someone types a random ID in the URL that doesn't exist, show our animated error card!
   if (!ticket) {
     return <TicketNotFound />;
   }
 
-  // Fetch escalated transactions if they exist
-  const metadata = ticket.metadata ? (typeof ticket.metadata === 'string' ? JSON.parse(ticket.metadata) : ticket.metadata) : null;
-  const escalatedTxnIds = (metadata as any)?.escalatedTransactionIds || [];
-  let escalatedTransactions: any[] = [];
-  if (escalatedTxnIds.length > 0) {
-    escalatedTransactions = await prisma.transaction.findMany({
-      where: { id: { in: escalatedTxnIds } },
-      orderBy: { timestamp: 'desc' }
-    });
-  }
+  // --- PHASE 4: TENANT-SCOPED DISPATCH ROSTER (Zero password hashes!) ---
+  const developers = await prisma.user.findMany({
+    where: {
+      role: Role.DEVELOPER,
+      saccoId: tenant.saccoId,
+    },
+    select: {
+      id: true,
+      name: true,
+    },
+    orderBy: { name: "asc" },
+  });
+
+  // Fetch tenant-scoped escalated transactions if they exist
+  const uniqueTxnIds = extractEscalatedTransactionIds(ticket.metadata);
+  const escalatedTransactions =
+    uniqueTxnIds.length > 0
+      ? await prisma.transaction.findMany({
+          where: {
+            id: { in: uniqueTxnIds },
+            saccoId: tenant.saccoId,
+          },
+          orderBy: { timestamp: "desc" },
+        })
+      : [];
   // ---------------------------------
 
   return (
@@ -92,9 +167,10 @@ export default async function IncidentDetailPage({ params }: PageProps) {
               Ticket #{ticket.id.split('-')[0].toUpperCase()}
             </h2>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-              ticket.severity === 'CRITICAL' ? 'bg-red-500/20 text-red-300 border-red-500/30' :
-              ticket.severity === 'MEDIUM' ? 'bg-amber-500/20 text-amber-300 border-amber-500/30' :
-              'bg-blue-500/20 text-blue-300 border-blue-500/30'
+              ticket.severity === "CRITICAL" ? "bg-red-500/20 text-red-300 border-red-500/30" :
+              ticket.severity === "HIGH" ? "bg-orange-500/20 text-orange-300 border-orange-500/30" :
+              ticket.severity === "MEDIUM" ? "bg-amber-500/20 text-amber-300 border-amber-500/30" :
+              "bg-blue-500/20 text-blue-300 border-blue-500/30"
             }`}>
               {ticket.severity}
             </span>
@@ -222,7 +298,7 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                     <div 
                       key={activity.id} 
                       className={`flex gap-3 border-l-2 pl-3 ${
-                        (activity as any).isPublic ? 'border-sky-500 bg-sky-900/20 py-1.5 -ml-1.5 rounded-r' :
+                        activity.isPublic ? 'border-sky-500 bg-sky-900/20 py-1.5 -ml-1.5 rounded-r' :
                         activity.type === 'ASSIGNMENT' ? 'border-blue-500' :
                         activity.type === 'SYSTEM_ALERT' ? 'border-amber-500' :
                         activity.type === 'ESCALATION' ? 'border-purple-500' :
@@ -231,16 +307,16 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                     >
                       <div className="flex flex-col">
                         <span className={`font-semibold ${
-                          (activity as any).isPublic ? 'text-sky-300' :
+                          activity.isPublic ? 'text-sky-300' :
                           activity.type === 'SYSTEM_ALERT' ? 'text-amber-300' : 
                           activity.type === 'ESCALATION' ? 'text-purple-400' : 
                           'text-slate-200'
                         }`}>
                           {activity.content}
                         </span>
-                        <span className={`text-[10px] mt-0.5 ${(activity as any).isPublic ? 'text-sky-500 font-bold' : 'text-slate-400'}`}>
+                        <span className={`text-[10px] mt-0.5 ${activity.isPublic ? 'text-sky-500 font-bold' : 'text-slate-400'}`}>
                           {new Date(activity.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - {activity.user ? activity.user.name : "System Action"}
-                          {(activity as any).isPublic && " (Public Reply to Member)"}
+                          {activity.isPublic && " (Public Reply to Member)"}
                         </span>
                       </div>
                     </div>
@@ -275,37 +351,70 @@ export default async function IncidentDetailPage({ params }: PageProps) {
                       <th className="px-4 py-3">Type</th>
                       <th className="px-4 py-3 text-right">Amount</th>
                       <th className="px-4 py-3 text-center">Status</th>
-                      <th className="px-4 py-3">Ref/Receipt</th>
-                      <th className="px-4 py-3">Metadata</th>
+                      <th className="px-4 py-3">Proof / Ref</th>
+                      <th className="px-4 py-3">Diagnostics / Metadata</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/30">
-                    {escalatedTransactions.map((tx: any) => (
-                      <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
-                        <td className="px-4 py-3 text-slate-300">
-                          {new Date(tx.timestamp).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-slate-200">{tx.type}</td>
-                        <td className="px-4 py-3 text-right font-bold text-white">
-                          KSh {tx.amount.toLocaleString()}
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                             tx.status === 'COMPLETED' ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
-                             tx.status === 'FAILED' ? 'bg-red-500/10 border-red-500/20 text-red-400' :
-                             'bg-amber-500/10 border-amber-500/20 text-amber-400'
-                           }`}>
-                             {tx.status}
-                           </span>
-                        </td>
-                        <td className="px-4 py-3 text-slate-400 truncate max-w-[120px]">
-                          {tx.mpesaReceiptNumber || "-"}
-                        </td>
-                        <td className="px-4 py-3 text-slate-500 font-mono text-[9px] break-all max-w-[200px]">
-                          {tx.metadata ? (typeof tx.metadata === 'string' ? tx.metadata : JSON.stringify(tx.metadata)) : "—"}
-                        </td>
-                      </tr>
-                    ))}
+                    {escalatedTransactions.map((tx) => {
+                      const diagnostic =
+                        tx.status === "FAILED"
+                          ? getFailureDiagnostic(tx.metadata)
+                          : null;
+
+                      return (
+                        <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
+                          <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                            {new Date(tx.timestamp).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-slate-200">{tx.type}</td>
+                          <td className="px-4 py-3 text-right font-bold text-white whitespace-nowrap">
+                            KSh {tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              tx.status === "COMPLETED" ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" :
+                              tx.status === "FAILED" ? "bg-red-500/10 border-red-500/20 text-red-400" :
+                              "bg-amber-500/10 border-amber-500/20 text-amber-400"
+                            }`}>
+                              {tx.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            {tx.stellarTxHash ? (
+                              <a
+                                href={getStellarTxUrl(tx.stellarTxHash)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Inspect ${tx.stellarTxHash} on Stellar.Expert`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-300 hover:bg-indigo-500/25 hover:text-white transition-colors text-[10px] font-mono font-semibold whitespace-nowrap"
+                              >
+                                ⛓ {shortenHash(tx.stellarTxHash)} ↗
+                              </a>
+                            ) : (
+                              <span className="text-slate-400 truncate block max-w-[140px]">
+                                {tx.mpesaReceiptNumber || "—"}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 max-w-[240px]">
+                            <div className="flex flex-col gap-1">
+                              {diagnostic && (
+                                <span
+                                  title={diagnostic}
+                                  className="inline-flex items-center w-fit px-2 py-0.5 rounded bg-red-500/10 border border-red-500/30 text-red-300 text-[10px] font-mono font-semibold max-w-full truncate"
+                                >
+                                  {diagnostic}
+                                </span>
+                              )}
+                              <span className="text-slate-500 font-mono text-[9px] break-all line-clamp-2">
+                                {tx.metadata ? (typeof tx.metadata === "string" ? tx.metadata : JSON.stringify(tx.metadata)) : "—"}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -1,5 +1,7 @@
-import NextAuth, { DefaultSession, DefaultUser } from "next-auth"
-import { JWT } from "next-auth/jwt"
+import type { DefaultSession, DefaultUser } from "next-auth";
+import "next-auth/jwt";
+
+export type AppRole = "ADMIN" | "DEVELOPER" | "MEMBER";
 
 declare module "next-auth" {
   /**
@@ -7,21 +9,33 @@ declare module "next-auth" {
    */
   interface Session {
     user: {
-      id: string
-      role: string
-    } & DefaultSession["user"]
+      id: string;
+      role: AppRole;
+      phoneNumber?: string | null;
+      saccoId: string;
+      saccoSlug: string;
+      saccoName: string;
+    } & DefaultSession["user"];
   }
 
   interface User extends DefaultUser {
-    id: string
-    role: string
+    id: string;
+    role: AppRole;
+    phoneNumber?: string | null;
+    saccoId: string;
+    saccoSlug: string;
+    saccoName: string;
   }
 }
 
 declare module "next-auth/jwt" {
   /** Returned by the `jwt` callback and `getToken`, when using JWT sessions */
   interface JWT {
-    id: string
-    role: string
+    id: string;
+    role: AppRole;
+    phoneNumber?: string | null;
+    saccoId: string;
+    saccoSlug: string;
+    saccoName: string;
   }
 }

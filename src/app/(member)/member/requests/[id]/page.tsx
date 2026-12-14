@@ -1,50 +1,116 @@
 import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
+import { requireTenantPageSession } from "@/lib/tenant";
+import { formatTicketCategory } from "@/lib/ticket-routing";
+import { getStellarTxUrl, shortenHash } from "@/lib/utils";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { format } from "date-fns";
 import { MemberActivityInput } from "@/components/MemberActivityInput";
 import AutoRefresh from "@/components/AutoRefresh";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractEscalatedTransactionIds(raw: unknown): string[] {
+  const obj = parseJsonObject(raw);
+  const list = obj?.escalatedTransactionIds;
+  if (!Array.isArray(list)) return [];
+  return Array.from(
+    new Set(
+      list
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+function getFailureDiagnostic(raw: unknown): string | null {
+  const meta = parseJsonObject(raw);
+  if (!meta) return null;
+  const txCode =
+    typeof meta.txResultCode === "string" && meta.txResultCode.trim()
+      ? meta.txResultCode.trim()
+      : null;
+  const opCodes = Array.isArray(meta.opResultCodes)
+    ? meta.opResultCodes.filter(
+        (c): c is string => typeof c === "string" && c.trim().length > 0
+      )
+    : [];
+
+  if (txCode && opCodes.length > 0) {
+    return `${txCode} • ${opCodes[0]}`;
+  }
+  if (opCodes.length > 0) return opCodes[0];
+  if (txCode) return txCode;
+  if (typeof meta.failureReason === "string" && meta.failureReason.trim()) {
+    return meta.failureReason.trim().slice(0, 60);
+  }
+  return null;
+}
 
 export default async function MemberRequestDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  
-  const session = await getServerSession(memberAuthOptions);
-  if (!session?.user) {
-    redirect("/login");
-  }
+  const tenant = await requireTenantPageSession("MEMBER");
 
-  const ticket = await prisma.ticket.findUnique({
-    where: { id },
+  const ticket = await prisma.ticket.findFirst({
+    where: {
+      id,
+      memberId: tenant.userId,
+      saccoId: tenant.saccoId,
+    },
     include: {
       activities: {
         where: { isPublic: true },
-        orderBy: { createdAt: 'asc' },
-        include: { user: true }
+        orderBy: { createdAt: "asc" },
+        include: {
+          user: {
+            select: { id: true, name: true, role: true },
+          },
+        },
       },
-      assignee: true
-    }
+      assignee: {
+        select: { id: true, name: true },
+      },
+    },
   });
 
-  if (!ticket || ticket.memberId !== session.user.id) {
+  if (!ticket) {
     redirect("/member/requests");
   }
 
   const isResolved = ticket.status === "RESOLVED" || ticket.status === "CLOSED";
 
-  // Fetch linked transactions if they exist
-  const metadata = ticket.metadata ? (typeof ticket.metadata === 'string' ? JSON.parse(ticket.metadata) : ticket.metadata) : null;
-  const escalatedTxnIds = (metadata as any)?.escalatedTransactionIds || [];
-  let linkedTransactions: any[] = [];
-  if (escalatedTxnIds.length > 0) {
-    linkedTransactions = await prisma.transaction.findMany({
-      where: { id: { in: escalatedTxnIds } },
-      orderBy: { timestamp: 'desc' }
-    });
-  }
+  // Fetch tenant- and member-scoped linked transactions if they exist
+  const uniqueTxnIds = extractEscalatedTransactionIds(ticket.metadata);
+  const linkedTransactions =
+    uniqueTxnIds.length > 0
+      ? await prisma.transaction.findMany({
+          where: {
+            id: { in: uniqueTxnIds },
+            userId: tenant.userId,
+            saccoId: tenant.saccoId,
+          },
+          orderBy: { timestamp: "desc" },
+        })
+      : [];
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -92,7 +158,7 @@ export default async function MemberRequestDetailPage({ params }: { params: Prom
             <div className="space-y-4">
               <div>
                 <p className="text-xs text-slate-500 uppercase font-semibold">Category</p>
-                <p className="text-sm text-slate-200 mt-1">{ticket.category || "General"}</p>
+                <p className="text-sm text-slate-200 mt-1">{formatTicketCategory(ticket.category)}</p>
               </div>
               <div>
                 <p className="text-xs text-slate-500 uppercase font-semibold">Description</p>
@@ -115,16 +181,65 @@ export default async function MemberRequestDetailPage({ params }: { params: Prom
                 Linked Evidence
               </h3>
               <div className="space-y-3">
-                {linkedTransactions.map(tx => (
-                  <div key={tx.id} className="bg-slate-900/60 border border-slate-700 rounded-xl p-3 flex flex-col gap-1">
-                    <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-slate-300">{tx.type.replace(/_/g, " ")}</span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded text-rose-400 bg-rose-500/10 border border-rose-500/20">{tx.status}</span>
+                {linkedTransactions.map((tx) => {
+                  const statusStyles =
+                    tx.status === "COMPLETED"
+                      ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                      : tx.status === "FAILED"
+                        ? "text-rose-400 bg-rose-500/10 border-rose-500/20"
+                        : "text-slate-300 bg-slate-500/10 border-slate-500/20";
+                  const diagnostic =
+                    tx.status === "FAILED"
+                      ? getFailureDiagnostic(tx.metadata)
+                      : null;
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className="bg-slate-900/60 border border-slate-700 rounded-xl p-3 flex flex-col gap-1.5"
+                    >
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-300">
+                          {tx.type.replace(/_/g, " ")}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded border ${statusStyles}`}
+                        >
+                          {tx.status}
+                        </span>
+                      </div>
+                      <span className="text-sm font-bold text-white">
+                        KSh{" "}
+                        {tx.amount.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </span>
+                      {tx.stellarTxHash && (
+                        <a
+                          href={getStellarTxUrl(tx.stellarTxHash)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Inspect ${tx.stellarTxHash} on Stellar.Expert`}
+                          className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-300 hover:bg-indigo-500/25 hover:text-white transition-colors text-[10px] font-mono font-semibold"
+                        >
+                          <span>⛓ {shortenHash(tx.stellarTxHash)} ↗</span>
+                        </a>
+                      )}
+                      {diagnostic && (
+                        <span
+                          title={diagnostic}
+                          className="inline-flex items-center w-fit px-2 py-0.5 rounded bg-red-500/10 border border-red-500/30 text-red-300 text-[10px] font-mono font-semibold max-w-full truncate"
+                        >
+                          {diagnostic}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono text-slate-500">
+                        ID: {tx.id.split("-")[0].toUpperCase()}
+                      </span>
                     </div>
-                    <span className="text-sm font-bold text-white">KSh {tx.amount.toLocaleString()}</span>
-                    <span className="text-[10px] font-mono text-slate-500 mt-1">ID: {tx.id.split('-')[0].toUpperCase()}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -148,7 +263,7 @@ export default async function MemberRequestDetailPage({ params }: { params: Prom
                 </div>
               ) : (
                 ticket.activities.map(activity => {
-                  const isMe = activity.userId === session.user.id;
+                  const isMe = activity.userId === tenant.userId;
                   
                   return (
                     <div key={activity.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>

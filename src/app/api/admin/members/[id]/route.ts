@@ -1,35 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { adminAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { getTenantMemberDetail } from "@/lib/itsm-admin";
+import { toSettlementErrorResponse } from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export async function GET(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
   try {
-    const session = await getServerSession(adminAuthOptions);
-    if (!session?.user?.id || (session.user as any).role !== "ADMIN") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const member = await (prisma as any).user.findUnique({
-      where: { id: id },
-      include: {
-        memberWallet: true,
-        transactions: { orderBy: { timestamp: "desc" } },
-        loanAccounts: { orderBy: { createdAt: "desc" } },
-        memberTickets: { orderBy: { createdAt: "desc" } },
-      }
-    });
-
-    if (!member) {
-      return NextResponse.json({ error: "Member not found" }, { status: 404 });
-    }
-
+    const tenant = await getTenantContext("ADMIN");
+    const { id } = await params;
+    const member = await getTenantMemberDetail(tenant, id);
     return NextResponse.json(member);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
     console.error("GET Admin Member 360 Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

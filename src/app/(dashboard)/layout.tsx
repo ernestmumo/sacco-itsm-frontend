@@ -3,21 +3,15 @@ import Header from "@/components/Header";
 import CronSimulator from "@/components/CronSimulator";
 import { prisma } from "@/lib/prisma";
 import { Toaster } from "react-hot-toast";
-import { getServerSession } from "next-auth";
-import { adminAuthOptions } from "@/lib/auth";
-import { redirect } from "next/navigation";
+import { requireTenantPageSession } from "@/lib/tenant";
+
 export default async function DashboardLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  // Phase 2: Defense in Depth Server Check
-  const session = await getServerSession(adminAuthOptions);
-  
-  // If there's no session at all, or the user is not an Admin, eject them.
-  if (!session?.user || (session.user as any).role !== "ADMIN") {
-    redirect("/login?error=unauthorized_admin");
-  }
+  // Defense-in-Depth Server Check: verifies ADMIN role, saccoId, and active SACCO workspace
+  const tenant = await requireTenantPageSession("ADMIN");
 
   return (
     <div className="h-screen bg-slate-50 font-mono relative text-slate-800 antialiased selection:bg-blue-500 selection:text-white flex flex-col lg:flex-row overflow-hidden">
@@ -47,11 +41,20 @@ export default async function DashboardLayout({
       </div>
 
       {/* Floating Sidebar */}
-      <Sidebar />
+      <Sidebar
+        saccoName={tenant.saccoName}
+        saccoSlug={tenant.saccoSlug}
+        userName={tenant.name}
+        userRole={tenant.role}
+      />
 
       {/* Right Column Canvas */}
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto relative z-10 no-scrollbar">
-        <Header vendors={await prisma.vendor.findMany({ select: { id: true, name: true } })} />
+        <Header
+          vendors={await prisma.vendor.findMany({ select: { id: true, name: true } })}
+          saccoName={tenant.saccoName}
+          saccoSlug={tenant.saccoSlug}
+        />
 
         {/* Main Canvas Area */}
         <main className="p-4 sm:p-6 sm:pr-8 relative z-10 flex-1 flex flex-col">

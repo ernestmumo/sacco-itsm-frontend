@@ -1,29 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import {
+  simulateLoanDefault,
+  toSettlementErrorResponse,
+} from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export async function POST(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
+    const { id: loanId } = await params;
 
-    const unwrappedParams = await params;
-    const loanId = unwrappedParams.id;
-
-    // Simulate defaulting a loan for demo purposes
-    await (prisma as any).loanAccount.update({
-      where: { id: loanId },
-      data: { status: "DEFAULTED" }
-    });
+    await simulateLoanDefault({ tenant, loanId });
 
     return NextResponse.json({ success: true });
-  } catch (error: any) {
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
+    console.error("Loan Default Simulation API Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

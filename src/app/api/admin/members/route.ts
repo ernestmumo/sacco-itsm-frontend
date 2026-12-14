@@ -1,35 +1,22 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { adminAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { NextResponse } from "next/server";
+import { listTenantMembers } from "@/lib/itsm-admin";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const session = await getServerSession(adminAuthOptions);
-    if (!session?.user?.id || (session.user as any).role !== "ADMIN") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const members = await (prisma as any).user.findMany({
-      where: { role: "MEMBER" },
-      include: {
-        memberWallet: true,
-        _count: {
-          select: {
-            transactions: true,
-            memberTickets: true,
-            loanAccounts: true,
-          }
-        }
-      },
-      orderBy: { name: "asc" }
-    });
-
+    const tenant = await getTenantContext("ADMIN");
+    const members = await listTenantMembers(tenant);
     return NextResponse.json(members);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
     console.error("GET Admin Members Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

@@ -1,23 +1,39 @@
+export const dynamic = "force-dynamic";
+
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import Link from "next/link";
 
-// ─── Type Helper ──────────────────────────────────────────────────────────────
-// We define a local type that describes the exact shape of data returned by our
-// Prisma query below. TypeScript uses this to catch errors at compile time —
-// if we ever try to access a property that doesn't exist (like log.vendorName
-// instead of log.vendor.name), the editor will underline it in red immediately,
-// before you even run the app. This is the core value of TypeScript.
 type WebhookLogWithVendor = {
   id: string;
   timestamp: Date;
   eventType: string;
   targetEndpoint: string;
-  payload: any;
+  payload: Prisma.JsonValue;
   errorMessage: string;
   statusCode: string | null;
   resolved: boolean;
   vendor: { id: string; name: string };
 };
+
+function parsePayloadObject(raw: Prisma.JsonValue): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 // ─── Helper: HTTP Status Color ─────────────────────────────────────────────────
 // This helper maps an HTTP status code string to a Tailwind color class.
@@ -54,18 +70,7 @@ export default async function WebhookLogsPage({
 }: {
   searchParams: Promise<{ vendor?: string; resolved?: string }>;
 }) {
-  // ── Parse Filter State From URL ──────────────────────────────────────────────
-  // We read the filter values directly from the URL's query parameters.
-  // This is called "URL-driven state" — instead of storing filter selections
-  // in React useState(), we store them in the URL.
-  //
-  // Why is this better?
-  // 1. Shareability: Bob can copy the URL and paste it to a colleague.
-  //    The colleague gets the exact same filtered view instantly.
-  // 2. Persistence: If Bob refreshes the page, the filter is still active.
-  //    With useState(), a refresh would always reset the filter.
-  // 3. No JavaScript required: the filter applies on the server at render time,
-  //    not via a client-side useEffect().
+  const tenant = await requireTenantPageSession("DEVELOPER");
   const unwrappedSearchParams = await searchParams;
   const vendorFilter = unwrappedSearchParams.vendor || undefined;
   const resolvedFilter =
@@ -75,31 +80,22 @@ export default async function WebhookLogsPage({
       ? false
       : undefined;
 
-  // ── Parallel Data Fetching ──────────────────────────────────────────────────
+  // ── Parallel Data Fetching (Tenant-Scoped) ──────────────────────────────────
   const [webhookLogs, vendors, selectedVendorTelemetry] = await Promise.all([
     prisma.webhookLog.findMany({
       where: {
-        // The "vendorId" filter is conditionally applied.
-        // If vendorFilter is undefined (no filter selected), Prisma omits the
-        // WHERE clause entirely, returning ALL vendors' logs.
-        // If it has a value, Prisma adds: WHERE "vendorId" = 'abc123'
+        AND: [
+          {
+            OR: [{ saccoId: tenant.saccoId }, { saccoId: null }],
+          },
+        ],
         vendorId: vendorFilter,
-        // Same conditional logic for the resolved/open filter.
         resolved: resolvedFilter,
       },
       include: {
-        // We JOIN the Vendor table to get the name alongside each log.
-        // Without `include`, we'd only get the vendorId (a UUID like "abc-123..."),
-        // which is meaningless to a human reading the logs table.
         vendor: { select: { id: true, name: true } },
       },
-      // Most recent events first — this is the expected behavior for any log
-      // viewer. A developer wants to see what just happened, not what happened
-      // 6 months ago.
       orderBy: { timestamp: "desc" },
-      // Safety limit: prevent the database from returning 10,000+ rows to
-      // the browser at once. In a real production app, this would be replaced
-      // with proper cursor-based pagination.
       take: 100,
     }),
 
@@ -152,7 +148,7 @@ export default async function WebhookLogsPage({
         </div>
         <h1 className="text-2xl font-bold text-white tracking-tight">Webhook Event Logs</h1>
         <p className="text-sm text-slate-400 mt-1">
-          Inspect every incoming webhook payload, filter by vendor or status, and track resolution.
+          {tenant.saccoName} • Inspect incoming webhook payloads, Horizon XDR failure traces, and track resolution.
         </p>
       </div>
 
@@ -176,13 +172,9 @@ export default async function WebhookLogsPage({
       </div>
 
       {/* ── Filter Bar ───────────────────────────────────────────────────────────
-          This is a Server-Side Filter Panel. There is zero JavaScript involved.
-          Each option is a plain HTML <a> tag (or Next.js <Link>) that navigates
-          to the same page URL with different query parameters.
-
-          When the developer clicks "Safaricom M-Pesa", the browser navigates
-          to /developer/webhook-logs?vendor=<safaricom-id>. Next.js re-renders
-          the page on the server with the filter applied. Clean, simple, fast.
+          Server-Side Filter Panel using Next.js <Link> query parameters.
+          When the developer clicks "Stellar Horizon Network", the browser navigates
+          to /developer/webhook-logs?vendor=<vendor-id> and re-renders on the server.
       ──────────────────────────────────────────────────────────────────────── */}
       <div
         className="bg-slate-800/70 backdrop-blur-md border border-slate-600/40 rounded-2xl p-4 flex flex-wrap gap-3 items-center"
@@ -273,7 +265,7 @@ export default async function WebhookLogsPage({
               Active telemetry monitoring indicates that <strong>{selectedVendorTelemetry?.name}</strong> is currently experiencing an outage. 
               Because the vendor is down, they are not sending incoming webhooks to SACCO Connect. 
               <br/><br/>
-              <em>You will not see any new webhook logs here until the vendor's service is restored and they resume sending payloads.</em>
+              <em>You will not see any new webhook logs here until the vendor&apos;s service is restored and they resume sending payloads.</em>
             </p>
           </div>
         </div>
@@ -301,7 +293,7 @@ export default async function WebhookLogsPage({
           // The `overflow-x-auto` on a wrapper allows the table to scroll
           // horizontally on small screens instead of breaking the layout.
           <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[700px]">
+            <table className="w-full text-sm min-w-[920px]">
               <thead>
                 <tr className="border-b border-slate-700/60 text-[10px] text-slate-400 uppercase tracking-widest">
                   <th className="text-left px-5 py-3.5 font-semibold">Timestamp</th>
@@ -310,64 +302,124 @@ export default async function WebhookLogsPage({
                   <th className="text-left px-5 py-3.5 font-semibold">Endpoint</th>
                   <th className="text-left px-5 py-3.5 font-semibold">HTTP</th>
                   <th className="text-left px-5 py-3.5 font-semibold">Status</th>
+                  <th className="text-left px-5 py-3.5 font-semibold">Payload / XDR Trace</th>
                 </tr>
               </thead>
               <tbody>
-                {(webhookLogs as WebhookLogWithVendor[]).map((log, i) => (
-                  <tr
-                    key={log.id}
-                    className={`border-b border-slate-700/30 transition-colors hover:bg-violet-500/5 ${
-                      i % 2 === 0 ? "bg-slate-900/20" : ""
-                    }`}
-                  >
-                    <td className="px-5 py-3.5 text-slate-400 text-xs whitespace-nowrap font-mono">
-                      {/* We split the timestamp into date and time components
-                          so the date and time are visually distinguishable
-                          even in a cramped table cell. */}
-                      <span className="block text-slate-300">{new Date(log.timestamp).toLocaleDateString()}</span>
-                      <span className="block text-slate-500">{new Date(log.timestamp).toLocaleTimeString()}</span>
-                    </td>
+                {(webhookLogs as WebhookLogWithVendor[]).map((log, i) => {
+                  const payloadObj = parsePayloadObject(log.payload);
+                  const txResultCode =
+                    typeof payloadObj?.txResultCode === "string"
+                      ? payloadObj.txResultCode
+                      : null;
+                  const opResultCodes = Array.isArray(payloadObj?.opResultCodes)
+                    ? payloadObj.opResultCodes.filter(
+                        (c): c is string => typeof c === "string" && c.trim().length > 0
+                      )
+                    : [];
+                  const memo =
+                    typeof payloadObj?.memo === "string" ? payloadObj.memo : null;
+                  const resultXdr =
+                    typeof payloadObj?.resultXdr === "string"
+                      ? payloadObj.resultXdr
+                      : null;
 
-                    <td className="px-5 py-3.5">
-                      <span className="text-xs font-semibold text-slate-200 bg-slate-700/50 px-2 py-1 rounded-lg">
-                        {log.vendor.name}
-                      </span>
-                    </td>
+                  return (
+                    <tr
+                      key={log.id}
+                      className={`border-b border-slate-700/30 transition-colors hover:bg-violet-500/5 align-top ${
+                        i % 2 === 0 ? "bg-slate-900/20" : ""
+                      }`}
+                    >
+                      <td className="px-5 py-3.5 text-slate-400 text-xs whitespace-nowrap font-mono">
+                        <span className="block text-slate-300">{new Date(log.timestamp).toLocaleDateString()}</span>
+                        <span className="block text-slate-500">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                      </td>
 
-                    <td className="px-5 py-3.5">
-                      {/* `<code>` is a semantic HTML element that signals to
-                          browsers and screen readers: "this is a code identifier,
-                          not prose text." It also renders in monospace by default. */}
-                      <code className="text-xs bg-slate-900/60 text-violet-300 px-2 py-1 rounded font-mono border border-slate-700/50">
-                        {log.eventType}
-                      </code>
-                    </td>
+                      <td className="px-5 py-3.5">
+                        <span className="text-xs font-semibold text-slate-200 bg-slate-700/50 px-2 py-1 rounded-lg whitespace-nowrap">
+                          {log.vendor.name}
+                        </span>
+                      </td>
 
-                    <td className="px-5 py-3.5 text-slate-400 font-mono text-xs truncate max-w-[200px]">
-                      {log.targetEndpoint}
-                    </td>
+                      <td className="px-5 py-3.5">
+                        <code className="text-xs bg-slate-900/60 text-violet-300 px-2 py-1 rounded font-mono border border-slate-700/50">
+                          {log.eventType}
+                        </code>
+                      </td>
 
-                    <td className="px-5 py-3.5">
-                      {/* The HTTP status code badge uses our helper function
-                          to dynamically choose a color based on the code range. */}
-                      <span className={`text-[11px] font-bold px-2 py-1 rounded-md font-mono ${getStatusColor(log.statusCode)}`}>
-                        {log.statusCode ?? "???"}
-                      </span>
-                    </td>
+                      <td className="px-5 py-3.5 text-slate-400 font-mono text-xs truncate max-w-[180px]">
+                        {log.targetEndpoint}
+                      </td>
 
-                    <td className="px-5 py-3.5">
-                      <span
-                        className={`text-[11px] font-semibold px-2.5 py-1 rounded-full ${
-                          log.resolved
-                            ? "bg-emerald-500/20 text-emerald-400"
-                            : "bg-red-500/20 text-red-400"
-                        }`}
-                      >
-                        {log.resolved ? "RESOLVED" : "OPEN"}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="px-5 py-3.5">
+                        <span className={`text-[11px] font-bold px-2 py-1 rounded-md font-mono ${getStatusColor(log.statusCode)}`}>
+                          {log.statusCode ?? "???"}
+                        </span>
+                      </td>
+
+                      <td className="px-5 py-3.5">
+                        <span
+                          className={`text-[11px] font-semibold px-2.5 py-1 rounded-full ${
+                            log.resolved
+                              ? "bg-emerald-500/20 text-emerald-400"
+                              : "bg-red-500/20 text-red-400"
+                          }`}
+                        >
+                          {log.resolved ? "RESOLVED" : "OPEN"}
+                        </span>
+                      </td>
+
+                      <td className="px-5 py-3.5 max-w-[320px]">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          {txResultCode && (
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-red-500/15 border border-red-500/30 text-red-300">
+                              {txResultCode}
+                            </span>
+                          )}
+                          {opResultCodes.map((op, idx) => (
+                            <span
+                              key={`${op}-${idx}`}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/30 text-orange-300"
+                            >
+                              {op}
+                            </span>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-slate-300 line-clamp-2 mb-1">
+                          {log.errorMessage}
+                        </p>
+                        <details className="text-[10px] font-mono">
+                          <summary className="cursor-pointer text-violet-400 hover:text-violet-300 select-none font-semibold">
+                            Inspect XDR / Payload
+                          </summary>
+                          <div className="mt-2 p-2.5 rounded-lg bg-slate-950/90 border border-slate-700/70 space-y-2 text-slate-300">
+                            {memo && (
+                              <div>
+                                <span className="text-slate-500">Memo: </span>
+                                <span className="text-indigo-300">{memo}</span>
+                              </div>
+                            )}
+                            {resultXdr && (
+                              <div>
+                                <span className="text-slate-500 block mb-0.5">result_xdr (Base64):</span>
+                                <pre className="text-[10px] text-amber-300 bg-slate-900 p-2 rounded overflow-x-auto select-all whitespace-pre-wrap break-all">
+                                  {resultXdr}
+                                </pre>
+                              </div>
+                            )}
+                            <div>
+                              <span className="text-slate-500 block mb-0.5">Raw Payload:</span>
+                              <pre className="text-[10px] text-slate-400 bg-slate-900 p-2 rounded overflow-x-auto max-h-36 whitespace-pre-wrap break-all">
+                                {JSON.stringify(log.payload, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

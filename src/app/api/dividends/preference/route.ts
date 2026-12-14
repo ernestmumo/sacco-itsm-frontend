@@ -1,31 +1,35 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
+import {
+  toSettlementErrorResponse,
+  updateDividendPreference,
+} from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export async function PATCH(req: Request) {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const tenant = await getTenantContext("MEMBER");
+    const body = (await req.json()) as { preference?: unknown };
 
-    const body = await req.json();
-    const { preference } = body;
-
-    // Strict validation to prevent bad database states
-    if (!["REINVEST_SHARES", "PAYOUT_MPESA", "DEPOSIT_SAVINGS"].includes(preference)) {
-      return NextResponse.json({ error: "Invalid preference allocation selected" }, { status: 400 });
-    }
-
-    const updatedWallet = await (prisma as any).memberWallet.update({
-      where: { userId: session.user.id },
-      data: { dividendPreference: preference }
+    const result = await updateDividendPreference({
+      tenant,
+      preference: body.preference,
     });
 
-    return NextResponse.json({ 
-      success: true, 
-      preference: updatedWallet.dividendPreference 
+    return NextResponse.json({
+      success: true,
+      preference: result.preference,
     });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
+    console.error("Dividend Preference PATCH Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

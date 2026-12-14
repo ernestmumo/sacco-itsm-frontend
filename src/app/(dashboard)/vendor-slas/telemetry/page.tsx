@@ -1,5 +1,8 @@
+export const dynamic = "force-dynamic";
+
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import TelemetryCharts from "@/components/TelemetryCharts";
 import AutoRefresh from "@/components/AutoRefresh";
 import ExportButton from "@/components/ExportButton";
@@ -8,6 +11,7 @@ import ExportButton from "@/components/ExportButton";
 export default async function VendorTelemetryPage(props: {
   searchParams: Promise<{ vendor?: string }>;
 }) {
+  const tenant = await requireTenantPageSession("ADMIN");
   const searchParams = await props.searchParams;
 
   const vendors = await prisma.vendor.findMany({
@@ -15,13 +19,23 @@ export default async function VendorTelemetryPage(props: {
   });
 
   const selectedSlug = searchParams.vendor || vendors[0]?.slug;
-
+  if (!selectedSlug) {
+    return (
+      <div className="p-10 text-center text-slate-400 font-mono">
+        No vendors configured.
+      </div>
+    );
+  }
 
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
   const twentyFourHoursAgo = new Date();
   twentyFourHoursAgo.setHours(twentyFourHoursAgo.getHours() - 24);
+
+  const tenantWebhookFilter = {
+    OR: [{ saccoId: tenant.saccoId }, { saccoId: null }],
+  };
 
   const activeVendor = await prisma.vendor.findUnique({
     where: { slug: selectedSlug },
@@ -31,13 +45,17 @@ export default async function VendorTelemetryPage(props: {
         orderBy: { timestamp: "asc" },
       },
       webhookLogs: {
+        where: tenantWebhookFilter,
         orderBy: { timestamp: "desc" },
         take: 5,
       },
       _count: {
         select: {
           webhookLogs: {
-            where: { timestamp: { gte: twentyFourHoursAgo } },
+            where: {
+              timestamp: { gte: twentyFourHoursAgo },
+              ...tenantWebhookFilter,
+            },
           },
         },
       },
@@ -143,7 +161,7 @@ export default async function VendorTelemetryPage(props: {
             Vendor &amp; API Telemetry Deep-Dive
           </h2>
           <p className="text-xs text-slate-400">
-            30-day historical endpoint health, latency graphs, and webhook
+            {tenant.saccoName} • 30-day historical endpoint health, latency graphs, and webhook
             failure logs
           </p>
         </div>

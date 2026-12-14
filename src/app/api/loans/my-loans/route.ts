@@ -1,22 +1,28 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
 
-    const myLoans = await (prisma as any).loanAccount.findMany({
-      where: { userId: session.user.id },
-      orderBy: { createdAt: "desc" }
+    const myLoans = await prisma.loanAccount.findMany({
+      where: {
+        userId: tenant.userId,
+        user: { saccoId: tenant.saccoId },
+      },
+      orderBy: { createdAt: "desc" },
     });
 
     return NextResponse.json({ loans: myLoans });
-  } catch (error: any) {
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    console.error("My Loans GET API Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

@@ -1,51 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { devAuthOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { getDevEscalatedTransactions } from "@/lib/itsm-admin";
+import { toSettlementErrorResponse } from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ ticketId: string }> }) {
-  const { ticketId } = await params;
+export async function GET(
+  _req: NextRequest,
+  { params }: { params: Promise<{ ticketId: string }> }
+) {
   try {
-    const session = await getServerSession(devAuthOptions);
-    if (!session?.user?.id || (session.user as any).role !== "DEVELOPER") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("DEVELOPER");
+    const { ticketId } = await params;
 
-
-    // Verify the ticket exists and belongs to this developer
-    const ticket = await prisma.ticket.findUnique({
-      where: { id: ticketId }
-    });
-
-    if (!ticket) {
-      return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
-    }
-
-    if (ticket.assigneeId !== session.user.id) {
-      return NextResponse.json({ error: "Unauthorized: Ticket assigned to another developer" }, { status: 403 });
-    }
-
-    // Extract escalated transaction IDs from metadata
-    const metadata = ticket.metadata ? (typeof ticket.metadata === 'string' ? JSON.parse(ticket.metadata) : ticket.metadata) : null;
-    const escalatedTransactionIds = (metadata as any)?.escalatedTransactionIds;
-
-    if (!escalatedTransactionIds || !Array.isArray(escalatedTransactionIds) || escalatedTransactionIds.length === 0) {
-      return NextResponse.json({ transactions: [] });
-    }
-
-    // Fetch ONLY the escalated transactions
-    const transactions = await prisma.transaction.findMany({
-      where: {
-        id: { in: escalatedTransactionIds }
-      },
-      orderBy: { timestamp: "desc" }
+    const transactions = await getDevEscalatedTransactions({
+      tenant,
+      ticketId,
     });
 
     return NextResponse.json({ transactions });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    const settlementErr = toSettlementErrorResponse(error);
+    if (settlementErr) return settlementErr;
+
     console.error("GET Dev Escalated Transactions Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

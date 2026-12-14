@@ -2,14 +2,23 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "react-hot-toast";
 
 interface Props {
   txId: string;
   txType: string;
   txAmount: number;
+  stellarTxHash?: string | null;
+  failureReason?: string | null;
 }
 
-export function ReportTransactionButton({ txId, txType, txAmount }: Props) {
+export function ReportTransactionButton({
+  txId,
+  txType,
+  txAmount,
+  stellarTxHash,
+  failureReason,
+}: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isReported, setIsReported] = useState(false);
@@ -18,13 +27,24 @@ export function ReportTransactionButton({ txId, txType, txAmount }: Props) {
   const formattedType = txType.replace(/_/g, " ");
   const formattedAmount = txAmount.toLocaleString(undefined, { minimumFractionDigits: 2 });
 
+  const initialDescriptionLines = [
+    `Transaction ID: ${txId} failed.`,
+    ...(stellarTxHash?.trim() ? [`Stellar Tx Hash: ${stellarTxHash.trim()}`] : []),
+    ...(failureReason?.trim() ? [`Horizon Diagnostic: ${failureReason.trim()}`] : []),
+    "",
+    "Please investigate this issue.",
+  ];
+
   const [summary, setSummary] = useState(`Failed ${formattedType} of KSh ${formattedAmount}`);
-  const [description, setDescription] = useState(`Transaction ID: ${txId} failed.\n\nPlease investigate this issue.`);
-  const [category, setCategory] = useState(txType === "LOAN_DISBURSEMENT" ? "LOAN_DELAY" : "TRANSACTION_DISPUTE");
+  const [description, setDescription] = useState(initialDescriptionLines.join("\n"));
+  const [category, setCategory] = useState(
+    txType === "LOAN_DISBURSEMENT" ? "LOAN_DELAY" : "STELLAR_SETTLEMENT_FAILURE"
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
+    const toastId = toast.loading("Submitting issue report...");
 
     try {
       const res = await fetch("/api/member/requests", {
@@ -38,16 +58,24 @@ export function ReportTransactionButton({ txId, txType, txAmount }: Props) {
         }),
       });
 
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+
       if (res.ok) {
+        toast.success("Issue reported to the IT Service Desk.", { id: toastId });
         setIsReported(true);
         setIsOpen(false);
         router.refresh();
       } else {
-        alert("Failed to submit report. Please try again.");
+        toast.error(data.error || "Failed to submit report. Please try again.", {
+          id: toastId,
+        });
       }
-    } catch (error) {
+    } catch (error: unknown) {
       console.error(error);
-      alert("An error occurred.");
+      toast.error(
+        error instanceof Error ? error.message : "An error occurred while submitting your report.",
+        { id: toastId }
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -97,8 +125,8 @@ export function ReportTransactionButton({ txId, txType, txAmount }: Props) {
                   disabled={isSubmitting}
                   className="bg-slate-900 border border-slate-700 text-slate-200 text-sm rounded-xl focus:ring-blue-500 focus:border-blue-500 block w-full p-3 disabled:opacity-50"
                 >
+                  <option value="STELLAR_SETTLEMENT_FAILURE">Settlement / Financial Failure</option>
                   <option value="TRANSACTION_DISPUTE">Transaction Dispute</option>
-                  <option value="MPESA_FAILURE">M-Pesa / Financial Failure</option>
                   <option value="LOAN_DELAY">Loan Issue / Delay</option>
                 </select>
               </div>

@@ -1,28 +1,21 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { getTenantDividendHistory } from "@/lib/settlement";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
 export async function GET() {
   try {
-    let history = await (prisma as any).dividendHistory.findMany({
-      orderBy: { financialYear: "asc" }
-    });
-
-    // Seed the database automatically if this is the first time running (for the demo)
-    if (history.length === 0) {
-      await (prisma as any).dividendHistory.createMany({
-        data: [
-          { financialYear: 2023, shareCapitalRate: 0.10, depositInterestRate: 0.07 },
-          { financialYear: 2024, shareCapitalRate: 0.12, depositInterestRate: 0.08 },
-          { financialYear: 2025, shareCapitalRate: 0.115, depositInterestRate: 0.082 },
-        ]
-      });
-      history = await (prisma as any).dividendHistory.findMany({
-        orderBy: { financialYear: "asc" }
-      });
-    }
+    const tenant = await getTenantContext("MEMBER");
+    const history = await getTenantDividendHistory(tenant);
 
     return NextResponse.json({ history });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    console.error("Dividend History GET Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

@@ -1,80 +1,102 @@
+export const dynamic = "force-dynamic";
+
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { requireTenantPageSession } from "@/lib/tenant";
 import ComplianceFilters from "@/components/compliance/ComplianceFilters";
 import ExportPdfButton from "@/components/compliance/ExportPdfButton";
 
 export default async function CompliancePage({
   searchParams,
 }: {
-  searchParams?: { [key: string]: string | string[] | undefined };
+  searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  // Await searchParams for Next.js 15 compatibility
-  const resolvedParams = (await searchParams) || {};
-  const currentFramework = (resolvedParams.framework as string) || "ALL";
-  const currentSearch = (resolvedParams.search as string) || "";
+  const tenant = await requireTenantPageSession("ADMIN");
 
-  // --- CHUNK 3: FILTER & SEARCH ENGINE ---
-  // 1. Fetch Frameworks & Calculate Aggregated Counts
+  // Await searchParams for Next.js 15/16 compatibility
+  const resolvedParams = (await searchParams) || {};
+  const currentFramework =
+    typeof resolvedParams.framework === "string" ? resolvedParams.framework : "ALL";
+  const currentSearch =
+    typeof resolvedParams.search === "string" ? resolvedParams.search : "";
+
+  // --- CHUNK 3: TENANT-SCOPED FILTER & SEARCH ENGINE ---
+  // 1. Fetch Frameworks & Calculate Aggregated Counts scoped to this SACCO
   const allFrameworks = await prisma.regulatoryFramework.findMany({
-    include: { _count: { select: { reports: true } } }
+    include: {
+      _count: {
+        select: {
+          reports: {
+            where: { saccoId: tenant.saccoId },
+          },
+        },
+      },
+    },
   });
-  const totalReportsCount = await prisma.complianceReport.count();
-  const frameworkCounts = allFrameworks.map(fw => ({
+  const totalReportsCount = await prisma.complianceReport.count({
+    where: { saccoId: tenant.saccoId },
+  });
+  const frameworkCounts = allFrameworks.map((fw) => ({
     id: fw.id,
     abbreviation: fw.abbreviation,
     name: fw.name,
-    count: fw._count.reports
+    count: fw._count.reports,
   }));
 
-  // 2. Dynamic Database Query for Reports (Intelligent Multi-Term Fuzzy Search & Tab Filter)
-  const filterConditions: any = {};
+  // 2. Dynamic Database Query for Reports scoped strictly to this SACCO
+  const filterConditions: Prisma.ComplianceReportWhereInput = {
+    saccoId: tenant.saccoId,
+  };
   if (currentFramework !== "ALL") {
     filterConditions.framework = { abbreviation: currentFramework };
   }
-  
+
   if (currentSearch) {
-    const searchTerms = currentSearch.split(" ").filter(term => term.trim().length > 0);
-    
+    const searchTerms = currentSearch
+      .split(" ")
+      .filter((term) => term.trim().length > 0);
+
     // Each word typed by the user MUST exist in either the title, reportCode, or description.
-    filterConditions.AND = searchTerms.map(term => ({
+    filterConditions.AND = searchTerms.map((term) => ({
       OR: [
         { title: { contains: term, mode: "insensitive" } },
         { reportCode: { contains: term, mode: "insensitive" } },
-        { description: { contains: term, mode: "insensitive" } }
-      ]
+        { description: { contains: term, mode: "insensitive" } },
+      ],
     }));
   }
-
-  // 3. Fetch Admin User (for Zero-Trust Simulation)
-  const adminUser = await prisma.user.findFirst({
-    where: { role: "ADMIN" }
-  });
 
   const reports = await prisma.complianceReport.findMany({
     where: filterConditions,
     include: { framework: true },
-    orderBy: { auditDate: "desc" }
+    orderBy: { auditDate: "desc" },
   });
 
-
   const telemetry = await prisma.systemTelemetry.findMany();
-  const config = telemetry.reduce((acc: any, curr: any) => {
+  const config = telemetry.reduce<Record<string, string>>((acc, curr) => {
     acc[curr.key] = curr.value;
     return acc;
-  }, {} as Record<string, string>);
+  }, {});
 
   const dataLocalization = config["DATA_LOCALIZATION"] || "Not configured";
   const encryptionStandard = config["ENCRYPTION_STANDARD"] || "Not configured";
   const retentionPolicy = config["RETENTION_POLICY"] || "Not configured";
 
-  // --- CHUNK 2: MATHEMATICAL AUDIT ENGINE ---
-  // 1. Fetch Security Incidents
+  // --- CHUNK 2: MATHEMATICAL AUDIT ENGINE (TENANT-SCOPED) ---
+  // 1. Fetch Security Incidents for this SACCO
   const securityIncidents = await prisma.ticket.findMany({
-    where: { isSecurityIncident: true }
+    where: {
+      saccoId: tenant.saccoId,
+      isSecurityIncident: true,
+    },
   });
 
-  // 2. Fetch Financial Metrics
+  // 2. Fetch Financial Metrics for this SACCO
   const financialMetrics = await prisma.financialMetric.findMany({
-    where: { metricType: "LIQUIDITY_RATIO" }
+    where: {
+      saccoId: tenant.saccoId,
+      metricType: "LIQUIDITY_RATIO",
+    },
   });
 
   let totalDeductions = 0;
@@ -145,7 +167,7 @@ export default async function CompliancePage({
                   <div className="flex flex-col">
                     <div className="flex items-center gap-2">
                       <span className="text-slate-400 text-xs font-mono uppercase tracking-wider font-semibold">
-                        Q3 2026 REGULATORY COMPLIANCE
+                        {tenant.saccoName} • Q3 2026 REGULATORY COMPLIANCE
                       </span>
                       <span className={`w-1.5 h-1.5 rounded-full ${indicatorColor}`} />
                       <span className={`${scoreColorText} text-[11px] font-mono font-medium`}>
@@ -203,7 +225,7 @@ export default async function CompliancePage({
   
                   {/* Export PDF Button */}
                   <div className="flex-shrink-0 w-full lg:w-auto">
-                    <ExportPdfButton adminUserId={adminUser?.id || ""} />
+                    <ExportPdfButton saccoSlug={tenant.saccoSlug} />
                   </div>
                 </div>
               </section>
@@ -238,11 +260,11 @@ export default async function CompliancePage({
                         </div>
                         <h3 className="text-slate-300 font-bold text-lg font-mono">NO RECORDS FOUND</h3>
                         <p className="text-slate-500 text-sm mt-2 max-w-sm">
-                          No compliance records match the search term <strong className="text-slate-400">"{currentSearch}"</strong> under the <strong className="text-slate-400">{currentFramework}</strong> framework.
+                          No compliance records match the search term <strong className="text-slate-400">&quot;{currentSearch}&quot;</strong> under the <strong className="text-slate-400">{currentFramework}</strong> framework.
                         </p>
                       </div>
                     ) : (
-                      reports.map((report: any) => {
+                      reports.map((report) => {
                         // Determine status colors based on the Enum
                       let statusBg = "bg-slate-500/10";
                       let statusBorder = "border-slate-500/30";

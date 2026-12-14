@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { toast } from "react-hot-toast";
 import { useRouter } from "next/navigation";
+import { shortenHash } from "@/lib/utils";
 
 interface UtilityEngineProps {
   withdrawableBalance: number;
@@ -46,20 +47,46 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ accountIdentifier, amount: Number(utilityAmount), billerCode })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        stellarTxHash?: string;
+        transaction?: {
+          metadata?: {
+            generatedToken?: string;
+          } | null;
+        } | null;
+      };
+      if (!res.ok) throw new Error(data.error || "Bill payment failed");
 
-      if (data.transaction.metadata.generatedToken) {
-        toast.success(`Token Generated: ${data.transaction.metadata.generatedToken}`, { id: toastId, duration: 8000 });
+      const generatedToken =
+        typeof data.transaction?.metadata?.generatedToken === "string"
+          ? data.transaction.metadata.generatedToken
+          : null;
+      const refSuffix =
+        typeof data.stellarTxHash === "string" && data.stellarTxHash
+          ? ` (Ref: ${shortenHash(data.stellarTxHash)})`
+          : "";
+
+      if (generatedToken) {
+        toast.success(`Token Generated: ${generatedToken}${refSuffix}`, {
+          id: toastId,
+          duration: 8000,
+        });
       } else {
-        toast.success("Bill payment successful!", { id: toastId });
+        toast.success(`Bill payment successful!${refSuffix}`, {
+          id: toastId,
+          duration: 6000,
+        });
       }
       
       setAccountIdentifier("");
       setUtilityAmount("");
       router.refresh(); // Refresh to update balances
-    } catch (err: any) {
-      toast.error(err.message, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "Bill payment failed",
+        { id: toastId }
+      );
     } finally {
       setIsProcessing(false);
     }
@@ -78,15 +105,29 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phoneNumber, amount: Number(airtimeAmount), provider: "AFRICASTALKING" })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        stellarTxHash?: string;
+      };
+      if (!res.ok) throw new Error(data.error || "Airtime purchase failed");
 
-      toast.success("Airtime dispatched successfully!", { id: toastId });
+      const refSuffix =
+        typeof data.stellarTxHash === "string" && data.stellarTxHash
+          ? ` (Ref: ${shortenHash(data.stellarTxHash)})`
+          : "";
+
+      toast.success(`Airtime dispatched successfully!${refSuffix}`, {
+        id: toastId,
+        duration: 6000,
+      });
       setPhoneNumber("");
       setAirtimeAmount("");
       router.refresh(); // Refresh to update balances
-    } catch (err: any) {
-      toast.error(err.message, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "Airtime purchase failed",
+        { id: toastId }
+      );
     } finally {
       setIsProcessing(false);
     }
@@ -103,13 +144,22 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ identifier: recipientEmail })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.id || !data.name) {
+        throw new Error(data.error || "Member not found");
+      }
 
-      setRecipientData(data);
+      setRecipientData({ id: data.id, name: data.name });
       toast.success(`Member Verified: ${data.name}`, { id: toastId });
-    } catch (err: any) {
-      toast.error(err.message, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "Member lookup failed",
+        { id: toastId }
+      );
       setRecipientData(null);
     } finally {
       setIsLookingUp(false);
@@ -121,7 +171,9 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
     if (Number(p2pAmount) > withdrawableBalance) return toast.error("Insufficient withdrawable funds");
     
     setIsProcessing(true);
-    const toastId = toast.loading(`Executing secure ACID transfer to ${recipientData.name}...`);
+    const toastId = toast.loading(
+      `Settling instant P2P transfer to ${recipientData.name} on Stellar...`
+    );
 
     try {
       const res = await fetch("/api/utilities/p2p", {
@@ -129,16 +181,30 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ recipientId: recipientData.id, amount: Number(p2pAmount), notes: "SACCO P2P Transfer" })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        stellarTxHash?: string;
+      };
+      if (!res.ok) throw new Error(data.error || "P2P transfer failed");
 
-      toast.success(`Successfully sent Ksh ${p2pAmount} to ${recipientData.name}!`, { id: toastId });
+      const refSuffix =
+        typeof data.stellarTxHash === "string" && data.stellarTxHash
+          ? ` (Ref: ${shortenHash(data.stellarTxHash)})`
+          : "";
+
+      toast.success(
+        `Successfully sent Ksh ${Number(p2pAmount).toLocaleString()} to ${recipientData.name}!${refSuffix}`,
+        { id: toastId, duration: 6000 }
+      );
       setRecipientData(null);
       setRecipientEmail("");
       setP2pAmount("");
       router.refresh(); // Refresh to update balances
-    } catch (err: any) {
-      toast.error(err.message, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "P2P transfer failed",
+        { id: toastId }
+      );
     } finally {
       setIsProcessing(false);
     }
@@ -196,7 +262,7 @@ export default function UtilityEngine({ withdrawableBalance, userPhone }: Utilit
           </div>
           <div>
             <h3 className={`font-bold ${activeModule === "AIRTIME" ? "text-white" : "text-slate-300"}`}>Buy Airtime</h3>
-            <p className="text-xs text-slate-500">Safaricom & Airtel</p>
+            <p className="text-xs text-slate-500">All Kenyan Networks</p>
           </div>
         </div>
 

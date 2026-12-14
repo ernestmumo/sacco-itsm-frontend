@@ -1,36 +1,42 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
+import { NextResponse } from "next/server";
+import { GuarantorStatus, LoanApplicationStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
 
-    const requests = await (prisma as any).guarantorRequest.findMany({
-      where: { 
-        guarantorId: session.user.id,
-        status: "PENDING"
+    const requests = await prisma.guarantorRequest.findMany({
+      where: {
+        guarantorId: tenant.userId,
+        status: GuarantorStatus.PENDING,
+        loanApplication: {
+          status: LoanApplicationStatus.PENDING,
+          user: { saccoId: tenant.saccoId },
+        },
       },
       include: {
         loanApplication: {
           include: {
             user: {
-              select: { name: true, email: true }
-            }
-          }
-        }
+              select: { name: true, email: true },
+            },
+          },
+        },
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: "desc" },
     });
 
     return NextResponse.json({ requests });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
 
-  } catch (error: any) {
-    console.error(`Guarantor GET API Error:`, error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    console.error("Guarantor GET API Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }

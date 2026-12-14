@@ -4,20 +4,39 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-export default function MemberSidebar() {
+interface MemberSidebarProps {
+  saccoName?: string;
+  saccoSlug?: string;
+  userName?: string;
+}
+
+export default function MemberSidebar({
+  saccoName,
+  saccoSlug,
+  userName: ssrUserName,
+}: MemberSidebarProps = {}) {
   const pathname = usePathname();
   const { data: session, status } = useSession();
-  
-  const userRole = (session?.user as any)?.role || "MEMBER";
+
+  const userRole = session?.user?.role || "MEMBER";
+  const activeSaccoName = saccoName || session?.user?.saccoName || "";
+  const activeSaccoSlug = saccoSlug || session?.user?.saccoSlug || "";
   // Avoid flashing "Guest User" when NextAuth is still loading the session from the server
-  const userName = status === "loading" ? "Loading..." : session?.user?.name || (session?.user as any)?.email?.split('@')[0] || "Guest User";
-  
+  const userName =
+    ssrUserName ||
+    (status === "loading"
+      ? "Loading..."
+      : session?.user?.name ||
+        session?.user?.email?.split("@")[0] ||
+        "Member");
+
   const nameParts = userName.trim().split(/\s+/);
-  const userInitials = status === "loading" 
-    ? "..." 
-    : nameParts.length > 1 
-      ? (nameParts[0][0] + nameParts[1][0]).toUpperCase()
-      : userName.substring(0, 2).toUpperCase();
+  const userInitials =
+    !ssrUserName && status === "loading"
+      ? "..."
+      : nameParts.length > 1
+        ? (nameParts[0][0] + nameParts[1][0]).toUpperCase()
+        : userName.substring(0, 2).toUpperCase();
 
   const navItems = [
     {
@@ -170,6 +189,19 @@ export default function MemberSidebar() {
             </div>
           </div>
         </div>
+
+        {/* Active SACCO Tenant Identity Badge */}
+        {activeSaccoName && (
+          <div
+            title={activeSaccoSlug || activeSaccoName}
+            className="mt-3 mx-1 px-3 py-1.5 rounded-xl bg-emerald-600/10 border border-emerald-500/25 flex items-center gap-2"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
+            <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wider truncate">
+              {activeSaccoName}
+            </span>
+          </div>
+        )}
 
         {/* Navigation Link List */}
         <nav className="flex flex-col gap-1.5 mt-6">

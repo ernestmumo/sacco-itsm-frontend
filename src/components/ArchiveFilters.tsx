@@ -112,6 +112,7 @@ export function ArchiveFilters({ vendors }: { vendors: Vendor[] }) {
           >
             <option value="all">All Severities</option>
             <option value="CRITICAL">CRITICAL</option>
+            <option value="HIGH">HIGH</option>
             <option value="MEDIUM">MEDIUM</option>
             <option value="LOW">LOW</option>
           </select>

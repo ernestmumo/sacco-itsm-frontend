@@ -1,43 +1,26 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { devAuthOptions } from "@/lib/auth";
-import { redirect } from "next/navigation";
+import { requireTenantPageSession } from "@/lib/tenant";
 
 // ─── The Page (Server Component) ──────────────────────────────────────────────
-export const dynamic = 'force-dynamic'; // Completely disable caching to guarantee real-time data sync
+export const dynamic = "force-dynamic";
 
 export default async function DeveloperIncidentsPage() {
-  // 1. Authenticate & Authorize
-  // We use NextAuth's getServerSession to get the currently logged-in user.
-  // Because this is a Server Component, this happens securely on the server
-  // before any HTML is sent to the browser.
-  const session = await getServerSession(devAuthOptions);
+  // 1. Authenticate & Authorize via multi-tenant Developer session
+  const tenant = await requireTenantPageSession("DEVELOPER");
 
-  // Fallback protection: If there's no session, or somehow an Admin got past
-  // the middleware, bounce them to login/unauthorized.
-  if (!session?.user) {
-    redirect("/login");
-  }
-
-  // 2. Fetch the Developer's Specific Workload
-  // We don't fetch ALL tickets like the Admin dashboard does.
-  // We specifically query Postgres for tickets where `assigneeId` matches
-  // the ID of the developer who is currently logged in.
-  // This is the core principle of Multi-Tenant or RBAC data isolation.
+  // 2. Fetch the Developer's Tenant-Scoped Workload
   const assignedTickets = await prisma.ticket.findMany({
     where: {
-      assignee: { email: session.user?.email as string },
-      // We only want to show tickets that are not fully closed.
-      // If it's OPEN, IN_PROGRESS, or even RESOLVED (but not yet formally CLOSED by admin), show it.
-      status: { not: "CLOSED" }
+      saccoId: tenant.saccoId,
+      assigneeId: tenant.userId,
+      status: { not: "CLOSED" },
     },
     include: {
-      // We JOIN the Vendor table so we can display the vendor name (e.g., "Safaricom")
-      vendor: { select: { name: true, category: true } }
+      // Join Vendor table so we can display the vendor name (e.g., "Stellar Horizon")
+      vendor: { select: { name: true, category: true } },
     },
-    // Show the most recently updated tickets at the top
-    orderBy: { updatedAt: "desc" }
+    orderBy: { updatedAt: "desc" },
   });
 
   // Calculate some quick stats for the UI
@@ -56,7 +39,7 @@ export default async function DeveloperIncidentsPage() {
             My Assigned Tickets
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Incidents escalated to you by the IT Operations team.
+            {tenant.saccoName} • Incidents escalated to you by the IT Operations team.
           </p>
         </div>
       </div>
@@ -106,9 +89,10 @@ export default async function DeveloperIncidentsPage() {
                 <div className="flex items-center gap-4">
                   {/* Severity Indicator Badge */}
                   <div className={`w-2 h-2 rounded-full ${
-                    ticket.severity === 'CRITICAL' ? 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]' :
-                    ticket.severity === 'MEDIUM' ? 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.8)]' :
-                    'bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]'
+                    ticket.severity === "CRITICAL" ? "bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]" :
+                    ticket.severity === "HIGH" ? "bg-orange-500 shadow-[0_0_8px_rgba(249,115,22,0.8)]" :
+                    ticket.severity === "MEDIUM" ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.8)]" :
+                    "bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]"
                   }`} />
                   
                   <div>

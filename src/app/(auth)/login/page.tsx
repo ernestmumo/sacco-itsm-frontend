@@ -3,32 +3,48 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { signIn, getSession } from "next-auth/react";
 import { toast, Toaster } from "react-hot-toast";
+
+function getInitialError(errorParam: string | null): string {
+  if (!errorParam) return "";
+  if (errorParam === "unauthorized_admin") {
+    return "Access Denied: You do not have Admin clearance to view that portal.";
+  }
+  if (errorParam === "unauthorized_dev") {
+    return "Access Denied: You must be a Developer to enter that portal.";
+  }
+  return "Authentication failed. Please try again.";
+}
 
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState(() =>
+    getInitialError(searchParams.get("error"))
+  );
+  const [successMessage, setSuccessMessage] = useState(() =>
+    searchParams.get("success") === "account_created"
+      ? "Account and Stellar settlement wallet created! Sign in with your new credentials."
+      : ""
+  );
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
     const errorParam = searchParams.get("error");
+    const successParam = searchParams.get("success");
+
+    if (successParam === "account_created") {
+      toast.success(
+        "Account and Stellar settlement wallet created! Sign in with your new credentials."
+      );
+      router.replace("/login");
+      return;
+    }
+
     if (errorParam) {
-      // 1. Translate the middleware error into a beautiful UI message
-      if (errorParam === "unauthorized_admin") {
-        setError("Access Denied: You do not have Admin clearance to view that portal.");
-      } else if (errorParam === "unauthorized_dev") {
-        setError("Access Denied: You must be a Developer to enter that portal.");
-      } else {
-        setError("Authentication failed. Please try again.");
-      }
-      
-      // 2. PROPERLY strip the error from the Next.js router state!
-      // window.history.replaceState is a hack that leaves Next.js router out-of-sync,
-      // causing the nextAuth signIn() method to STILL read the error and block login.
       router.replace("/login");
     }
   }, [searchParams, router]);
@@ -36,21 +52,32 @@ function LoginContent() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setSuccessMessage("");
     setIsLoading(true);
 
     try {
+      const normalizedEmail = email.trim().toLowerCase();
+
       // 1. Fetch the user's role to determine which NextAuth instance to hit
       const roleRes = await fetch("/api/public/get-role", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: normalizedEmail }),
       });
 
-      if (!roleRes.ok) {
+      const roleData = (await roleRes.json().catch(() => ({}))) as {
+        role?: string;
+        error?: string;
+      };
+
+      if (!roleRes.ok || !roleData.role) {
+        if (roleRes.status === 403 && roleData.error) {
+          throw new Error(roleData.error);
+        }
         throw new Error("Invalid email or password");
       }
 
-      const { role } = await roleRes.json();
+      const { role } = roleData;
 
       // 2. Determine the base path for this role's NextAuth instance
       const basePath = 
@@ -60,30 +87,41 @@ function LoginContent() {
 
       // 3. Fetch CSRF token from that instance
       const csrfRes = await fetch(`${basePath}/csrf`);
-      const { csrfToken } = await csrfRes.json();
+      const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
 
       // 4. Authenticate directly against that instance
       const loginRes = await fetch(`${basePath}/callback/credentials`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
-          email,
+          email: normalizedEmail,
           password,
           csrfToken,
           json: "true",
         }),
       });
 
-      const data = await loginRes.json();
+      const data = (await loginRes.json().catch(() => ({}))) as {
+        error?: string;
+        url?: string;
+      };
 
-      if (!loginRes.ok || data.error) {
-        throw new Error(data.error || "Authentication failed");
+      let authError = data.error;
+      if (!authError && data.url) {
+        try {
+          const parsedUrl = new URL(data.url, window.location.origin);
+          authError = parsedUrl.searchParams.get("error") ?? undefined;
+        } catch {
+          // Ignore malformed redirect URL
+        }
+      }
+
+      if (!loginRes.ok || authError) {
+        throw new Error(authError || "Invalid email or password");
       }
 
       // 5. Navigate to the correct portal with a hard reload
       // This is REQUIRED because we are bypassing NextAuth's signIn() method.
-      // If we use router.push(), the client-side SessionProvider won't know we logged in
-      // and will continue showing "Guest User" until a manual refresh.
       if (role === "ADMIN") {
         window.location.href = "/";
       } else if (role === "DEVELOPER") {
@@ -94,8 +132,8 @@ function LoginContent() {
         window.location.href = "/";
       }
 
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setIsLoading(false);
     }
@@ -175,6 +213,12 @@ function LoginContent() {
                   <p className="text-[13px] leading-[20px] font-normal text-[#8d90a0]">Enter your credentials to access the enterprise console</p>
                 </div>
                 
+                {successMessage && (
+                  <div className="mb-6 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm">
+                    {successMessage}
+                  </div>
+                )}
+
                 {error && (
                   <div className="mb-6 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
                     {error}
@@ -220,9 +264,15 @@ function LoginContent() {
                         onChange={(e) => setPassword(e.target.value)}
                         className="w-full bg-[#242a39] text-[#dde2f6] text-[13px] leading-[20px] font-normal px-4 py-3 rounded-lg border border-[#434655]/50 focus:outline-none focus:border-[#b4c5ff] focus:ring-1 focus:ring-[#b4c5ff] transition-all placeholder:text-[#8d90a0]/50 pl-10 pr-16" 
                         placeholder="••••••••••••" 
-                        type="password" 
+                        type={showPassword ? "text" : "password"} 
                       />
-                      <button className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] leading-[14px] font-medium tracking-[0.05em] text-[#b4c5ff] hover:underline" type="button">SHOW</button>
+                      <button
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] leading-[14px] font-medium tracking-[0.05em] text-[#b4c5ff] hover:underline"
+                        type="button"
+                      >
+                        {showPassword ? "HIDE" : "SHOW"}
+                      </button>
                     </div>
                   </div>
                   

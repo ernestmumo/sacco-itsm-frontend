@@ -1,58 +1,78 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { memberAuthOptions } from "@/lib/auth";
+import { NextResponse } from "next/server";
+import { GuarantorStatus, LoanStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { getTenantContext, toTenantErrorResponse } from "@/lib/tenant";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const session = await getServerSession(memberAuthOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const tenant = await getTenantContext("MEMBER");
 
-    // Find all APPROVED GuarantorRequests where I am the guarantor
-    const guarantees = await (prisma as any).guarantorRequest.findMany({
-      where: { 
-        guarantorId: session.user.id,
-        status: "APPROVED" 
+    const guarantees = await prisma.guarantorRequest.findMany({
+      where: {
+        guarantorId: tenant.userId,
+        status: GuarantorStatus.APPROVED,
+        loanApplication: {
+          user: { saccoId: tenant.saccoId },
+        },
       },
       include: {
         loanApplication: {
-          include: { user: true }
-        }
-      }
+          select: {
+            id: true,
+            userId: true,
+            requestedAmount: true,
+            user: {
+              select: {
+                name: true,
+                email: true,
+                saccoId: true,
+              },
+            },
+          },
+        },
+      },
     });
 
-    // Now find the matching LoanAccounts for those applications
-    // Since we don't have loanApplicationId in LoanAccount, we match by userId 
-    // and take their most recent loan. (A bit hacky but works for demo)
-    const activeGuarantees = [];
-
-    // Group guarantees by borrower to prevent duplicating the same loan
-    const guaranteesByBorrower = new Map();
+    const guaranteesByBorrower = new Map<string, typeof guarantees>();
     for (const g of guarantees) {
       const borrowerId = g.loanApplication.userId;
-      if (!guaranteesByBorrower.has(borrowerId)) {
-        guaranteesByBorrower.set(borrowerId, []);
+      const list = guaranteesByBorrower.get(borrowerId);
+      if (list) {
+        list.push(g);
+      } else {
+        guaranteesByBorrower.set(borrowerId, [g]);
       }
-      guaranteesByBorrower.get(borrowerId).push(g);
     }
 
+    const activeGuarantees: Array<{
+      guaranteeId: string;
+      borrowerName: string;
+      borrowerEmail: string;
+      loanAccountId: string;
+      principalAmount: number;
+      outstandingBalance: number;
+      status: LoanStatus;
+      guaranteedAmount: number;
+    }> = [];
+
     for (const [borrowerId, borrowerGuarantees] of guaranteesByBorrower.entries()) {
-      // Fetch all active/defaulted loans for this borrower, oldest first
-      const borrowerLoans = await (prisma as any).loanAccount.findMany({
-        where: { 
+      const borrowerLoans = await prisma.loanAccount.findMany({
+        where: {
           userId: borrowerId,
-          status: { in: ["ACTIVE", "DEFAULTED"] }
+          user: { saccoId: tenant.saccoId },
+          status: { in: [LoanStatus.ACTIVE, LoanStatus.DEFAULTED] },
         },
-        orderBy: { createdAt: "asc" }
+        orderBy: { createdAt: "asc" },
       });
 
-      // Match them up sequentially so we don't show the same loan 3 times!
-      for (let i = 0; i < borrowerLoans.length && i < borrowerGuarantees.length; i++) {
+      for (
+        let i = 0;
+        i < borrowerLoans.length && i < borrowerGuarantees.length;
+        i++
+      ) {
         const loanAccount = borrowerLoans[i];
         const g = borrowerGuarantees[i];
-        
+
         activeGuarantees.push({
           guaranteeId: g.id,
           borrowerName: g.loanApplication.user.name,
@@ -61,13 +81,20 @@ export async function GET(req: NextRequest) {
           principalAmount: loanAccount.principalAmount,
           outstandingBalance: loanAccount.outstandingBalance,
           status: loanAccount.status,
-          guaranteedAmount: g.guaranteedAmount
+          guaranteedAmount: g.guaranteedAmount,
         });
       }
     }
 
     return NextResponse.json({ activeGuarantees });
-  } catch (error: any) {
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+  } catch (error: unknown) {
+    const tenantErr = toTenantErrorResponse(error);
+    if (tenantErr) return tenantErr;
+
+    console.error("My Guarantees GET API Error:", error);
+    return NextResponse.json(
+      { error: "Internal Server Error" },
+      { status: 500 }
+    );
   }
 }
